@@ -1,5 +1,5 @@
 insert into public.contests(id,title,role,organizer,area,exam_at,duration_minutes,minimum_points,essay_minimum,details)
-values ('c0c0c0c0-2026-1220-0000-000000000001','Câmara Municipal de Cuiabá','Técnico Legislativo','Instituto Selecon','Legislativo','2026-12-20 13:00:00-04',270,40,40,'{"objective_questions":70,"objective_points":100,"essay_lines_min":20,"essay_lines_max":30,"essay_points":100,"session":"tarde","no_new_subject_after":"2026-12-17"}')
+values ('c0c0c0c0-2026-1220-0000-000000000001','Câmara Municipal de Cuiabá','Técnico Legislativo','Instituto Selecon','Legislativo',null,270,40,40,'{"objective_questions":70,"objective_points":100,"essay_lines_min":20,"essay_lines_max":30,"essay_points":100,"session":"tarde","exam_date":"2026-12-20","no_new_subject_after":"2026-12-17"}')
 on conflict (id) do nothing;
 insert into public.contest_subjects(contest_id,name,area,question_count,point_weight,material_gap) values
 ('c0c0c0c0-2026-1220-0000-000000000001','Língua Portuguesa','Básicos',null,1,false),
