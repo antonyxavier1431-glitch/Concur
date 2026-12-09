@@ -9,3 +9,28 @@ NODE_VERSION = "24"
 from = "/api"
 to = "/.netlify/functions/api"
 status = 200
+
+[[redirects]]
+from = "/termos/"
+to = "/index.html"
+status = 200
+
+[[redirects]]
+from = "/privacidade/"
+to = "/index.html"
+status = 200
+
+[[redirects]]
+from = "/exclusao/"
+to = "/index.html"
+status = 200
+
+[[redirects]]
+from = "/ajuda/"
+to = "/index.html"
+status = 200
+
+[[redirects]]
+from = "/status/"
+to = "/index.html"
+status = 200

@@ -3,11 +3,14 @@ import '@fontsource-variable/manrope'
 import '@fontsource-variable/fraunces'
 import brandMark from './concur-mark.svg'
 import studyPages from './study-pages.svg'
+import { createPractice } from './study-practice.js'
+import { studyCalendar, todaySummary } from './study-dashboard.js'
+import { exportOwnData, legalLinks, publicPage, settings } from './account.js'
 import './style.css'
 
 const app = document.querySelector('#app')
 let supabase
-const sections = ['Visão geral', 'Concursos', 'Agenda', 'Materiais', 'Vídeos', 'Comunidade', 'Tarefas', 'Assistente']
+const sections = ['Visão geral', 'Concursos', 'Agenda', 'Materiais', 'Vídeos', 'Estudar', 'Tarefas', 'Configurações']
 const sectionIcons = [
   '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
   '<path d="M5 21h14M12 16v5M7 3h10v6a5 5 0 0 1-10 0ZM7 5H3v2a4 4 0 0 0 4 4m10-6h4v2a4 4 0 0 1-4 4"/>',
@@ -29,9 +32,41 @@ let message = ''
 let isError = false
 let signingUp = false
 let pending = false
-let assistantAnswer = ''
-let assistantStatus
 let closeReader
+let search = ''
+let materialPage = 0
+let sidebarCompact = false
+let studyStartedAt = 0
+let recovering = false
+let textMatches = []
+let serviceStatus = ''
+let reminderChecked = false
+function getPreferences() {
+  try { return { weekly: 0, reminder: false, ...JSON.parse(localStorage.getItem('concur.preferences.' + session?.user.id)) } }
+  catch { return { weekly: 0, reminder: false } }
+}
+async function remind() {
+  if (reminderChecked || !session || !getPreferences().reminder || !practice.due()
+      || !('Notification' in window) || Notification.permission !== 'granted') return
+  reminderChecked = true
+  const key = 'concur.reminder.' + session.user.id
+  const today = new Date().toDateString()
+  if (localStorage.getItem(key) === today) return
+  const registration = await navigator.serviceWorker?.getRegistration()
+  if (registration) await registration.showNotification('Concur', { body: 'Você tem revisões pendentes.', tag: 'concur-review' })
+  else new Notification('Concur', { body: 'Você tem revisões pendentes.' })
+  localStorage.setItem(key, today)
+}
+
+const bookmarks = new Map()
+const norm = value => String(value || '').normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('pt-BR')
+const practice = createPractice({
+  client: () => supabase,
+  state: () => ({ session, data, loadData, requestApi }),
+  escape,
+  notify: (operation, reset) => { if (pending) reset(); else void operate(null, operation) },
+})
+
 
 function escape(value) {
   return String(value ?? '').replace(/[&<>"']/g, character => ({
@@ -79,9 +114,14 @@ function guest() {
           <label>E-mail<input name="email" type="email" autocomplete="email" required></label>
           <label>Senha<input name="password" type="password" minlength="6"
             autocomplete="${signingUp ? 'new-password' : 'current-password'}" required></label>
+          ${signingUp ? '<label class="check-field"><input type="checkbox" required name="terms"> <span>Aceito os <a href="/termos/">Termos de Uso</a> e li a <a href="/privacidade/">Política de Privacidade</a>.</span></label>' : ''}
           <button type="submit">${signingUp ? 'Criar conta' : 'Entrar'}</button>
         </form>
-        <button class="text-button" data-action="auth-mode">${signingUp ? 'Voltar para o login' : 'Criar uma conta'}</button>`
+        <div class="access-actions"><button class="text-button" data-action="auth-mode">${signingUp ? 'Voltar para o login' : 'Criar uma conta'}</button>
+        <a href="/exclusao/">Esqueci a senha</a></div>
+        <details><summary>Reenviar confirmação</summary>
+          <form data-action="resend"><label>E-mail<input name="email" type="email" required autocomplete="email"></label><button>Reenviar confirmação</button></form>
+        </details>${legalLinks}`
           : '<p>Configure a URL e a chave pública do Supabase para habilitar o acesso.</p>'}
       </div>
     </section>
@@ -98,12 +138,15 @@ function dashboard() {
     <article><span>Atividades concluídas</span><strong>${data.agenda.filter(row => row.done).length} / ${data.agenda.length}</strong></article>
   </div>
   <div class="columns">
+    ${continueStudying()}
+    ${todaySummary(data, escape, getPreferences().weekly)}
     <section class="panel"><h2>Registrar estudo</h2>
       ${plan.length ? `<form data-action="study">
         <label>Concurso<select name="contest" required>${options(plan)}</select></label>
         <label>Atividade<input name="category" placeholder="Ex. Revisão de Português" required maxlength="100"></label>
         <label>Duração em minutos<input name="minutes" type="number" min="1" max="1440" required></label>
-        <button>Salvar sessão</button>
+        <div class="material-actions"><button type="button" class="secondary" data-action="study-timer">${studyStartedAt ? 'Parar cronômetro' : 'Iniciar cronômetro'}</button>
+          <button>Salvar sessão</button><span data-session-clock></span></div>
       </form>` : '<p>Adicione um concurso para registrar sessões de estudo.</p><button data-action="navigate" data-value="Concursos">Ver concursos</button>'}
     </section>
     <section class="panel"><h2>Últimas sessões</h2>
@@ -112,7 +155,16 @@ function dashboard() {
         <span>${Math.round((new Date(row.ended_at) - new Date(row.started_at)) / 60000)} min</span></div>`).join('')
         || empty('Suas sessões registradas aparecerão aqui.')}
     </section>
-  </div>`
+  </div>${studyCalendar(data.sessions)}`
+}
+
+function continueStudying() {
+  const material = data.materials.find(row => row.id === data.latestBookmark?.material_id)
+  const question = practice.last()
+  return `<section class="panel"><h2>Continuar estudando</h2>
+    ${material ? `<p>${escape(material.name)}</p><button data-action="${material.storage_path ? 'read' : 'drive-preview'}" data-value="${material.id}">Retomar material</button>` : empty('Abra um PDF ou vídeo para retomar por aqui.')}
+    ${question ? `<p>${escape(question.prompt.slice(0, 150))}</p><button class="secondary" data-practice="continue-question" data-value="${question.id}">Retomar questão</button>` : ''}
+  </section>`
 }
 
 function contestRows(contests) {
@@ -131,20 +183,12 @@ function contestRows(contests) {
   }).join('')
 }
 
-function visibilityField() {
-  return `<label>Visibilidade<select name="visibility">
-    <option value="private" selected>Privado</option>
-    <option value="public">Público na comunidade</option>
-  </select></label>`
-}
-
 function contests() {
   return `<section class="panel">
     <details><summary>Adicionar concurso</summary>
       <form data-action="contest-create">
         <label>Nome do concurso<input name="title" required maxlength="150"></label>
         <label>Cargo<input name="role" required maxlength="150"></label>
-        ${visibilityField()}
         <button>Criar concurso</button>
       </form>
     </details>
@@ -168,7 +212,6 @@ function sharedAgenda() {
         <label>Título<input name="title" required maxlength="150"></label>
         <label>Data<input name="day" type="date" required></label>
         <label>Detalhes<textarea name="details" maxlength="1000"></textarea></label>
-        ${visibilityField()}
         <button>Adicionar à agenda</button>
       </form>
     </details>
@@ -185,10 +228,15 @@ function materials(videos = false) {
         <label>Link do Google Drive<input type="url" name="link" required></label>
         <label>Matéria<input name="subject" maxlength="160"></label>
         <label>Aula<input name="lesson" maxlength="160"></label>
-        ${visibilityField()}
         <button>Adicionar à biblioteca</button>
       </form>
     </details>
+    ${videos ? '' : `<details><summary>Enviar arquivo PDF</summary><form data-action="pdf-import">
+      <label>Arquivo PDF<input type="file" name="file" accept="application/pdf,.pdf" required></label>
+      <label>Título<input name="title" required maxlength="180"></label>
+      <label>Matéria<input name="subject" maxlength="160"></label>
+      <button>Importar PDF</button><small data-import-status role="status"></small>
+    </form></details>`}
     <label>${videos ? 'Buscar aulas' : 'Buscar PDFs'}<input id="material-search" type="search" placeholder="Título, matéria ou aula"></label>
     <div id="material-list" class="${videos ? 'course-videos' : ''}">${materialRows('', videos)}</div>
   </section>`
@@ -220,11 +268,13 @@ function materialRow(row) {
 function materialRows(filter, videos, rows = data.materials) {
   const subjects = new Map()
   const ungrouped = []
-  for (const row of rows) {
-    if ((row.mime_type === 'video/mp4') !== videos) continue
+  const matched = rows.filter(row => (row.mime_type === 'video/mp4') === videos
+    && norm([row.name, ...(row.catalog_path || [])].join(' ')).includes(norm(filter)))
+  const size = 36
+  const pages = Math.ceil(matched.length / size)
+  materialPage = Math.max(0, Math.min(materialPage, pages - 1))
+  for (const row of matched.slice(materialPage * size, (materialPage + 1) * size)) {
     const [subject, ...folders] = row.catalog_path ?? []
-    const searchable = [row.name, subject, ...folders].join(' ').toLocaleLowerCase('pt-BR')
-    if (!searchable.includes(filter)) continue
     if (!subject) {
       ungrouped.push(materialRow(row))
       continue
@@ -243,28 +293,43 @@ function materialRows(filter, videos, rows = data.materials) {
     const open = filter || (videos && index === 0) ? 'open' : ''
     return `<details ${open}><summary>${escape(subject)}</summary>${content}</details>`
   })
-  return groups.join('') + (ungrouped.length ? wrapRows(ungrouped) : '')
-    || empty(filter ? 'Nenhum material corresponde à busca.' : 'Nenhum material disponível.')
-}
-
-function community() {
-  const { materials, contests, agenda } = data.community
-  return `<div class="community">
-    <section class="panel"><h2>PDFs</h2><div class="material-groups">${materialRows('', false, materials)}</div></section>
-    <section class="panel"><h2>Vídeos</h2><div class="course-videos material-groups">${materialRows('', true, materials)}</div></section>
-    <section class="panel"><h2>Agenda</h2>${agenda.length ? checklist(agenda, 'agenda') : empty('Nenhuma atividade pública.')}</section>
-    <section class="panel"><h2>Concursos</h2>${contestRows(contests) || empty('Nenhum concurso público.')}</section>
-  </div>`
+  if (!matched.length) return empty(filter ? 'Nenhum material corresponde à busca.' : 'Nenhum material disponível.')
+  const controls = pages > 1 ? `<div class="pager"><button class="secondary" data-action="catalog-page" data-value="-1" ${materialPage === 0 ? 'disabled' : ''}>Anterior</button>
+    <span>Página ${materialPage + 1} / ${pages} · ${matched.length} itens</span>
+    <button class="secondary" data-action="catalog-page" data-value="1" ${materialPage + 1 === pages ? 'disabled' : ''}>Próxima</button></div>` : ''
+  return groups.join('') + (ungrouped.length ? wrapRows(ungrouped) : '') + controls
 }
 
 function findMaterial(id) {
-  return data.materials.find(row => row.id === id) || data.community.materials.find(row => row.id === id)
+  return data.materials.find(row => row.id === id)
 }
 
-function openDrivePreview(material) {
+async function loadBookmark(id) {
+  if (bookmarks.has(id)) return bookmarks.get(id)
+  const row = await value(supabase.from('study_bookmarks').select('position').eq('material_id', id).maybeSingle()).catch(() => null)
+  if (row) bookmarks.set(id, row.position)
+  return row?.position ?? null
+}
+
+async function saveBookmark(materialId, position) {
+  const user = session?.user.id
+  if (!user) return
+  await value(supabase.from('study_bookmarks').upsert({
+    material_id: materialId, user_id: user, position, updated_at: new Date().toISOString(),
+  }))
+  if (user === session?.user.id) {
+    bookmarks.set(materialId, position)
+    data.latestBookmark = { material_id: materialId, position }
+  }
+}
+
+async function openDrivePreview(material) {
   const driveId = material.drive_file_id
   if (!/^[\w-]+$/.test(driveId ?? '')) throw new Error('Link do Google Drive indisponível.')
   const url = `https://drive.google.com/file/d/${driveId}`
+  const user = session?.user.id
+  const position = await loadBookmark(material.id)
+  if (session?.user.id !== user) return
   const dialog = document.createElement('dialog')
   dialog.className = 'drive-preview'
   dialog.setAttribute('aria-label', material.name)
@@ -272,8 +337,24 @@ function openDrivePreview(material) {
     <form method="dialog"><button>Fechar</button></form>
     <a href="${url}/view" target="_blank" rel="noopener noreferrer">Abrir no Drive</a>
   </div>
+  <form class="bookmark-form">
+    <label>${material.mime_type === 'video/mp4' ? 'Minuto marcado' : 'Página marcada'}<input type="number" name="position" min="0" max="100000" value="${position ?? ''}"></label>
+    <button type="submit" class="secondary">Salvar posição</button>
+    <small role="status"></small>
+  </form>
   <iframe title="${escape(material.name)}" src="${url}/preview"
     referrerpolicy="no-referrer" allow="autoplay; fullscreen" allowfullscreen></iframe>`
+  dialog.querySelector('.bookmark-form').addEventListener('submit', async event => {
+    event.preventDefault()
+    if (session?.user.id !== user) return
+    const status = dialog.querySelector('.bookmark-form small')
+    const input = event.currentTarget.elements.position
+    try {
+      await saveBookmark(material.id, input.value === '' ? null : input.valueAsNumber)
+      status.textContent = 'Posição salva.'
+    } catch { status.textContent = 'Não foi possível salvar. Tente novamente.' }
+  })
+  void saveBookmark(material.id, position).catch(() => {})
   dialog.addEventListener('close', () => {
     dialog.remove()
     closeReader = undefined
@@ -284,22 +365,30 @@ function openDrivePreview(material) {
   closeReader = () => dialog.close()
 }
 
-function assistant() {
-  if (assistantStatus === null) {
-    return '<section class="panel"><p role="status">Verificando disponibilidade do assistente…</p></section>'
-  }
-  if (!assistantStatus?.configured) {
-    return '<section class="panel"><h2>IA não configurada</h2><p>Configure uma chave no Supabase para usar o assistente. A agenda, a biblioteca e as demais ferramentas continuam disponíveis.</p></section>'
-  }
-  return `<section class="panel"><h2>Assistente de estudo</h2>
-    <form data-action="assistant"><label>Pergunta<textarea name="prompt" rows="4" maxlength="2000" required></textarea></label>
-    <button>Perguntar</button></form>
-    ${assistantAnswer ? `<p class="assistant-answer">${escape(assistantAnswer)}</p>` : ''}
-  </section>`
+function searchResults() {
+  const query = norm(search.trim())
+  if (!query) return empty('Busque por título, matéria, aula ou enunciado.')
+  const materials = data.materials.filter(row => textMatches.includes(row.id) || norm([row.name, ...(row.catalog_path || [])].join(' ')).includes(query))
+  const questions = practice.questions().filter(row => norm(row.prompt).includes(query))
+  const results = [
+    ...materials.map(row => `<div class="list-row"><strong>${escape(row.name)}</strong><button class="secondary" data-action="${row.storage_path ? 'read' : 'drive-preview'}" data-value="${row.id}">Abrir</button></div>`),
+    ...questions.map(row => `<div class="list-row"><strong>${escape(row.prompt.slice(0, 145))}</strong><button class="secondary" data-practice="continue-question" data-value="${row.id}">Resolver</button></div>`),
+  ]
+  const pages = Math.ceil(results.length / 30)
+  const page = Math.min(materialPage, Math.max(0, pages - 1))
+  return `<section class="panel"><h2>Resultados</h2>${results.slice(page * 30, (page + 1) * 30).join('') || empty('Nada encontrado. Tente outro termo.')}
+    ${pages > 1 ? `<div class="pager"><button class="secondary" data-action="catalog-page" data-value="-1" ${page === 0 ? 'disabled' : ''}>Anterior</button>
+    <span>${page + 1} / ${pages} · ${results.length} itens</span><button class="secondary" data-action="catalog-page" data-value="1" ${page + 1 >= pages ? 'disabled' : ''}>Próxima</button></div>` : ''}</section>`
 }
 
 function render() {
   app.setAttribute('aria-busy', String(loading))
+  const page = publicPage(location.pathname, brand, status())
+  if (page && !recovering) {
+    app.innerHTML = page
+    if (serviceStatus && location.pathname.startsWith('/status')) app.querySelector('#service-status').textContent = serviceStatus
+    return
+  }
   if (loading) {
     app.innerHTML = '<p class="loading" role="status">Carregando Concur…</p>'
     return
@@ -316,25 +405,28 @@ function render() {
       Agenda: sharedAgenda,
       Materiais: materials,
       Vídeos: () => materials(true),
-      Comunidade: community,
-      Assistente: assistant,
+      Estudar: practice.view,
+      Configurações: () => settings(data.profile, escape, getPreferences()),
+      Busca: searchResults,
       Tarefas: () => `<section class="panel"><form class="inline" data-action="task-create">
         <label>Nova tarefa<input name="title" required maxlength="150"></label><button>Adicionar</button>
         </form>${checklist(data.tasks, 'task')}</section>`,
     }
     content = views[section]()
   }
-  app.innerHTML = `<div class="layout">
+  app.innerHTML = `<div class="layout ${sidebarCompact ? 'compact' : ''}">
     <aside>${brand()}
+      <button class="secondary sidebar-toggle" data-action="sidebar" aria-expanded="${!sidebarCompact}">${sidebarCompact ? 'Expandir' : 'Recolher'} menu</button>
       <nav aria-label="Navegação principal">${sections.map((name, index) => `<button data-action="navigate"
         data-value="${name}" ${section === name ? 'aria-current="page"' : ''}>
         <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor"
-          stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${sectionIcons[index]}</svg>
+          stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${sectionIcons[index] || '<circle cx="12" cy="12" r="8"/><path d="M9 12l2 2 4-4"/>'}</svg>
         <span>${name}</span></button>`).join('')}</nav>
       <button class="signout" data-action="logout">Sair da conta</button>
     </aside>
     <div class="workspace"><header class="workspace-heading"><h1>${section}</h1>
-      ${data?.profile?.name ? `<p>${escape(data.profile.name)}</p>` : ''}</header>
+      ${data?.profile?.name ? `<p>${escape(data.profile.name)}</p>` : ''}
+      ${data ? `<form class="top-search" data-action="global-search"><label>Na biblioteca e questões<input name="query" type="search" value="${escape(search)}" placeholder="Buscar no Concur" required></label><button class="secondary">Buscar</button></form>` : ''}</header>
       ${status()}${content}
     </div>
   </div>`
@@ -358,16 +450,6 @@ async function requestApi(body, path = '/api') {
   const result = await response.json()
   if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status })
   return result
-}
-
-async function loadAssistantStatus() {
-  if (!data || assistantStatus !== undefined) return
-  const current = session.user.id
-  assistantStatus = null
-  const result = await requestApi(undefined, '/api?assistant').catch(() => ({ configured: false }))
-  if (session?.user.id !== current || assistantStatus !== null) return
-  assistantStatus = result
-  if (section === 'Assistente') render()
 }
 
 async function loadData() {
@@ -398,12 +480,68 @@ app.addEventListener('submit', event => {
   event.preventDefault()
   const form = new FormData(event.target)
   const action = event.target.dataset.action
+  const practiceAction = event.target.dataset.practice
+  if (practiceAction) { void operate(event.submitter, () => practice.submit(practiceAction, form)); return }
   operate(event.submitter, async () => {
+    if (action === 'resend' || action === 'recover') {
+      if (!supabase) throw new Error('A conexão está indisponível. Recarregue a página e tente novamente.')
+      const email = form.get('email').trim()
+      const result = action === 'resend'
+        ? await supabase.auth.resend({ type: 'signup', email, options: { emailRedirectTo: location.origin } })
+        : await supabase.auth.resetPasswordForEmail(email, { redirectTo: location.origin })
+      if (result.error) throw new Error(result.error.status === 429 ? 'Aguarde alguns minutos antes de tentar de novo.' : 'Não foi possível solicitar o e-mail agora. Tente novamente.')
+      message = action === 'resend' ? 'Se o cadastro estiver pendente, confira o e-mail de confirmação.' : 'Se houver uma conta, confira o link de recuperação no e-mail informado.'
+      return
+    }
+    if (action === 'global-search') {
+      search = form.get('query').trim()
+      section = 'Busca'
+      materialPage = 0
+      textMatches = []
+      const result = await supabase.from('material_chunks').select('material_id')
+        .textSearch('search_vector', search, { type: 'plain', config: 'portuguese' }).limit(100)
+      if (!result.error) textMatches = [...new Set(result.data.map(row => row.material_id))]
+      await practice.refresh().catch(() => {})
+      return
+    }
+    if (action === 'study-preferences') {
+      let reminder = false
+      if (form.has('reminder') && 'Notification' in window) reminder = await Notification.requestPermission() === 'granted'
+      localStorage.setItem('concur.preferences.' + session.user.id, JSON.stringify({ weekly: Number(form.get('weekly')), reminder }))
+      reminderChecked = false
+      void remind().catch(() => {})
+      message = form.has('reminder') && !reminder ? 'Meta salva. O navegador não autorizou lembretes.' : 'Preferências salvas.'
+      return
+    }
+    if (action === 'profile-save') {
+      await value(supabase.from('profiles').update({ name: form.get('name').trim() }).eq('id', session.user.id))
+      await loadData()
+      message = 'Perfil atualizado.'
+      return
+    }
+    if (action === 'password-change') {
+      await value(supabase.auth.updateUser({ password: form.get('password') }))
+      message = 'Senha atualizada.'
+      recovering = false
+      return
+    }
+    if (action === 'account-delete') {
+      if (form.get('confirm') !== 'EXCLUIR') throw new Error('Digite EXCLUIR para confirmar.')
+      const check = await supabase.auth.signInWithPassword({ email: session.user.email, password: form.get('password') })
+      if (check.error) throw new Error('Confira a senha para confirmar a exclusão.')
+      await value(supabase.rpc('concur_delete_own_account', { confirmation: 'EXCLUIR' }))
+      await supabase.auth.signOut({ scope: 'local' })
+      message = 'Sua conta foi excluída.'
+      return
+    }
     if (action === 'auth') {
       const credentials = { email: form.get('email').trim(), password: form.get('password') }
       if (signingUp) {
+        if (!form.has('terms')) throw new Error('Aceite os termos para criar a conta.')
         const { data: result, error } = await supabase.auth.signUp({
-          ...credentials, options: { data: { full_name: form.get('name').trim() }, emailRedirectTo: location.origin },
+          ...credentials, options: { data: {
+            full_name: form.get('name').trim(), concur_terms_accepted_at: new Date().toISOString(),
+          }, emailRedirectTo: location.origin },
         })
         if (error) throw new Error('Não foi possível criar a conta. Confira o e-mail e a senha e tente novamente.')
         if (!result.session) message = 'Confira seu e-mail para confirmar o cadastro.'
@@ -413,10 +551,14 @@ app.addEventListener('submit', event => {
       }
       return
     }
-    if (action === 'assistant') {
-      const result = await requestApi({ action, prompt: form.get('prompt') })
-      assistantStatus = { configured: result.configured }
-      assistantAnswer = result.answer || ''
+    if (action === 'pdf-import') {
+      const { importPdf } = await import('./pdf-import.js')
+      message = await importPdf({
+        client: supabase, userId: session.user.id, file: form.get('file'),
+        title: form.get('title').trim(), subject: form.get('subject').trim(),
+        status: event.target.querySelector('[data-import-status]'),
+      })
+      await loadData()
       return
     }
     if (action === 'study') {
@@ -427,10 +569,10 @@ app.addEventListener('submit', event => {
       message = 'Sessão registrada.'
     }
     if (action === 'contest-create') {
-      await requestApi({ action, title: form.get('title'), role: form.get('role'), visibility: form.get('visibility') })
+      await requestApi({ action, title: form.get('title'), role: form.get('role') })
     }
     if (action === 'agenda-create') {
-      await requestApi({ action, title: form.get('title'), day: form.get('day'), details: form.get('details'), visibility: form.get('visibility') })
+      await requestApi({ action, title: form.get('title'), day: form.get('day'), details: form.get('details') })
     }
     if (action === 'material-create') {
       const link = new URL(form.get('link'))
@@ -444,7 +586,6 @@ app.addEventListener('submit', event => {
       const catalogPath = lesson ? [subject || 'Outros materiais', lesson] : subject ? [subject] : []
       await requestApi({
         action, title: form.get('title'), driveId, catalogPath, mime: event.target.dataset.mime,
-        visibility: form.get('visibility'),
       })
     }
     if (action === 'task-create') {
@@ -456,24 +597,51 @@ app.addEventListener('submit', event => {
 })
 
 app.addEventListener('input', event => {
+  if (event.target.id === 'practice-subject') { practice.filter(event.target.value); render(); return }
   if (event.target.id !== 'material-search') return
-  document.querySelector('#material-list').innerHTML = materialRows(event.target.value.trim().toLocaleLowerCase('pt-BR'), section === 'Vídeos')
+  materialPage = 0
+  document.querySelector('#material-list').innerHTML = materialRows(event.target.value.trim(), section === 'Vídeos')
 })
 
 app.addEventListener('click', event => {
-  const button = event.target.closest('button[data-action]')
+  const button = event.target.closest('button[data-action], button[data-practice]')
   if (!button) return
   const { action, value: selected } = button.dataset
+  if (button.dataset.practice) {
+    void operate(button, async () => { section = 'Estudar'; await practice.click(button.dataset.practice, selected) })
+    return
+  }
+  if (action === 'catalog-page') {
+    materialPage += Number(selected)
+    if (section === 'Busca') render()
+    else document.querySelector('#material-list').innerHTML = materialRows(document.querySelector('#material-search').value.trim(), section === 'Vídeos')
+    return
+  }
+  if (action === 'study-timer') {
+    if (!studyStartedAt) { studyStartedAt = Date.now(); button.textContent = 'Parar cronômetro'; return }
+    const form = new FormData(button.form)
+    const minutes = Math.max(1, Math.min(1440, Math.round((Date.now() - studyStartedAt) / 60000)))
+    void operate(button, async () => {
+      await requestApi({ action: 'study', contest: form.get('contest'), category: form.get('category').trim() || 'Sessão com cronômetro', minutes })
+      studyStartedAt = 0
+      await loadData()
+      message = 'Sessão registrada.'
+    })
+    return
+  }
   if (action === 'drive-preview') {
     const material = findMaterial(selected)
-    openDrivePreview(material)
+    void openDrivePreview(material).catch(error => { isError = true; message = error.message; render() })
     return
   }
   operate(button, async () => {
     if (action === 'auth-mode') signingUp = !signingUp
+    if (action === 'sidebar') sidebarCompact = !sidebarCompact
+    if (action === 'export-data') await exportOwnData(supabase, session)
     if (action === 'navigate') {
       section = selected
-      if (section === 'Assistente') void loadAssistantStatus()
+      materialPage = 0
+      if (section === 'Estudar') await practice.refresh()
     }
     if (action === 'reload') await loadData()
     if (action === 'logout') await value(supabase.auth.signOut())
@@ -483,7 +651,7 @@ app.addEventListener('click', event => {
       await loadData()
     }
     if (action === 'agenda' || action === 'task') {
-      const rows = action === 'agenda' ? [...data.agenda, ...data.community.agenda] : data.tasks
+      const rows = action === 'agenda' ? data.agenda : data.tasks
       const row = rows.find(item => item.id === selected)
       await requestApi({ action, id: row.id, done: !row.done })
       await loadData()
@@ -491,10 +659,11 @@ app.addEventListener('click', event => {
     if (action === 'read') {
       const userId = session.user.id
       const material = findMaterial(selected)
-      const { openPdfReader } = await import('./pdf-reader.js')
+      const [{ openPdfReader }, position] = await Promise.all([import('./pdf-reader.js'), loadBookmark(selected)])
       if (session?.user.id === userId) {
         closeReader = openPdfReader({
-          material, userId,
+          material, userId, initialPage: position,
+          savePage: page => { if (session?.user.id === userId) void saveBookmark(material.id, page).catch(() => {}) },
           load: () => value(supabase.storage.from('materiais').download(material.storage_path)),
           onClose: () => {
             closeReader = undefined
@@ -522,20 +691,32 @@ async function initialize() {
     if (!response.ok) throw new Error('Supabase indisponível.')
     const { url, key } = await response.json()
     supabase = createClient(url, key)
+    serviceStatus = 'Configuração do Concur disponível.'
+    const status = document.querySelector('#service-status')
+    if (status) status.textContent = 'Configuração do Concur disponível.'
   } catch {
     loading = false
+    serviceStatus = 'Configuração indisponível.'
+    message = 'Não foi possível conectar ao Concur. Confira a conexão e recarregue a página.'
+    isError = true
     render()
     return
   }
-  supabase.auth.onAuthStateChange((_event, next) => {
+  supabase.auth.onAuthStateChange((event, next) => {
     const previousUser = session?.user.id
     session = next
     if (previousUser !== session?.user.id) {
       closeReader?.()
       data = undefined
-      assistantAnswer = ''
-      assistantStatus = undefined
+      practice.clear(next?.user.id)
+      bookmarks.clear()
+      reminderChecked = false
+      studyStartedAt = 0
       section = sections[0]
+    }
+    if (event === 'PASSWORD_RECOVERY') {
+      recovering = true
+      section = 'Configurações'
     }
     loading = Boolean(session && !data)
     render()
@@ -543,6 +724,8 @@ async function initialize() {
       setTimeout(async () => {
         try {
           await loadData()
+          await practice.refresh().catch(() => {})
+          void remind().catch(() => {})
         } catch (error) {
           if (error.status === 403) await supabase.auth.signOut({ scope: 'local' })
           isError = true
@@ -554,6 +737,16 @@ async function initialize() {
       }, 0)
     }
   })
+}
+
+setInterval(() => {
+  practice.tick()
+  const timer = document.querySelector('[data-session-clock]')
+  if (timer && studyStartedAt) timer.textContent = Math.floor((Date.now() - studyStartedAt) / 1000) + ' s'
+}, 1000)
+
+if ('serviceWorker' in navigator && import.meta.env.PROD) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {})
 }
 
 initialize()

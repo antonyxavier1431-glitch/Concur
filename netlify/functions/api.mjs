@@ -39,7 +39,7 @@ async function loadMaterials(supabase) {
   const pageSize = 500
   for (let start = 0; ; start += pageSize) {
     const { data, error } = await supabase.from('materials')
-      .select('id,name,storage_path,mime_type,drive_file_id,catalog_path,visibility,user_id')
+      .select('id,name,storage_path,mime_type,drive_file_id,catalog_path')
       .order('name').order('id').range(start, start + pageSize - 1)
     if (error) throw error
     materials.push(...data)
@@ -82,11 +82,12 @@ export default async function api(request) {
       if (params.has('assistant')) return reply(await assistantRequest(url, key, token))
       const queries = {
         sharedLibrary: supabase.rpc('concur_has_access'),
+        latestBookmark: supabase.from('study_bookmarks').select('material_id,position').order('updated_at', { ascending: false }).limit(1).maybeSingle(),
         profile: supabase.from('profiles').select('name').eq('id', auth.data.user.id).maybeSingle(),
-        contests: supabase.from('contests').select('id,title,role,organizer,exam_at,details,visibility,owner_id').order('title'),
-        subjects: supabase.from('contest_subjects').select('contest_id,name,question_count').order('name'),
+        contests: supabase.from('contests').select('id,title,role,organizer,exam_at,duration_minutes,details').order('title'),
+        subjects: supabase.from('contest_subjects').select('id,contest_id,name,question_count,point_weight').order('name'),
         enrollments: supabase.from('user_contests').select('contest_id'),
-        agenda: supabase.from('agenda_items').select('id,day,title,details,visibility,user_id,agenda_progress(done)').order('day'),
+        agenda: supabase.from('agenda_items').select('id,day,title,details,template_key,agenda_progress(done)').order('day'),
         sessions: supabase.from('study_sessions').select('category,started_at,ended_at').order('started_at', { ascending: false }),
         tasks: supabase.from('tasks').select('id,title,done').order('created_at', { ascending: false }),
       }
@@ -96,32 +97,18 @@ export default async function api(request) {
         return [name, data]
       })])
       const result = Object.fromEntries(entries)
-      result.agenda = result.agenda.map(({ agenda_progress, ...item }) => ({
+      result.agenda = result.agenda.map(({ agenda_progress, template_key, ...item }) => ({
         ...item,
-        done: agenda_progress[0]?.done ?? false,
+        title: template_key ? item.title.replace(' e discursiva', '') : item.title,
+        done: agenda_progress?.[0]?.done ?? false,
       }))
-      const userId = auth.data.user.id
-      const community = {}
-      result.materials = materials
-      for (const [key, ownerColumn] of [['materials', 'user_id'], ['contests', 'owner_id'], ['agenda', 'user_id']]) {
-        community[key] = []
-        result[key] = result[key].flatMap(({ visibility, [ownerColumn]: owner, ...item }) => {
-          if (visibility === 'public') community[key].push(item)
-          const enrolled = key === 'contests' && result.enrollments.some(row => row.contest_id === item.id)
-          return visibility !== 'public' || owner === userId || enrolled ? [item] : []
-        })
-      }
-      return reply({ ...result, community })
+      return reply({ ...result, materials })
     }
 
     if (request.method !== 'POST') return reply({ error: 'Método indisponível.' }, 405)
     const body = await request.json().catch(() => null)
     if (!body || typeof body !== 'object') return reply({ error: 'Dados inválidos.' }, 400)
     const { action, id, contest, done, minutes } = body
-    const visibility = body.visibility ?? 'private'
-    if (visibility !== 'private' && visibility !== 'public') {
-      return reply({ error: 'Escolha a visibilidade do item.' }, 400)
-    }
     if (action === 'assistant') {
       const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : ''
       if (!prompt || prompt.length > 2000) return reply({ error: 'Escreva uma pergunta de até 2.000 caracteres.' }, 400)
@@ -137,9 +124,9 @@ export default async function api(request) {
     let query
     if (action === 'contest-create' && title && title.length <= 150
       && typeof body.role === 'string' && body.role.trim() && body.role.length <= 150) {
-      query = supabase.from('contests').insert({ title, role: body.role.trim(), visibility })
+      query = supabase.from('contests').insert({ title, role: body.role.trim() })
     } else if (action === 'enroll' && isUuid(contest)) {
-      query = supabase.from('user_contests').insert({ contest_id: contest, active: true })
+      query = supabase.from('user_contests').insert({ contest_id: contest })
     } else if (action === 'study' && isUuid(contest) && category && category.length <= 100
       && Number.isInteger(minutes) && minutes >= 1 && minutes <= 1440) {
       const ended = Date.now()
@@ -151,7 +138,7 @@ export default async function api(request) {
       query = supabase.from('tasks').insert({ title })
     } else if (action === 'agenda-create' && title && title.length <= 150 && details.length <= 1000
       && typeof body.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.day)) {
-      query = supabase.from('agenda_items').insert({ title, day: body.day, details: details || null, visibility })
+      query = supabase.from('agenda_items').insert({ title, day: body.day, details: details || null })
     } else if (action === 'material-create' && title && title.length <= 180
       && ['application/pdf', 'video/mp4'].includes(body.mime)
       && typeof body.driveId === 'string' && /^[A-Za-z0-9_-]{10,150}$/.test(body.driveId)
@@ -162,7 +149,6 @@ export default async function api(request) {
         drive_file_id: body.driveId,
         mime_type: body.mime,
         storage_path: '',
-        visibility,
         catalog_path: body.catalogPath.map(part => part.trim()),
       })
     } else if (action === 'agenda' && isUuid(id) && typeof done === 'boolean') {

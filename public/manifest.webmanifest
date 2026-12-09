@@ -1,0 +1,23 @@
+{
+  "name": "Concur",
+  "short_name": "Concur",
+  "lang": "pt-BR",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#172a4a",
+  "background_color": "#f7f4ea",
+  "icons": [
+    {
+      "src": "/concur-192.png",
+      "type": "image/png",
+      "sizes": "192x192",
+      "purpose": "any"
+    },
+    {
+      "src": "/concur-512.png",
+      "type": "image/png",
+      "sizes": "512x512",
+      "purpose": "any"
+    }
+  ]
+}

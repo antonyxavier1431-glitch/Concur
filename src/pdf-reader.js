@@ -7,7 +7,7 @@ function normalize(text) {
   return text.normalize('NFKD').replace(/\p{M}/gu, '').toLocaleLowerCase('pt-BR').replace(/\s+/g, ' ').trim()
 }
 
-export function openPdfReader({ material, userId, load, onClose }) {
+export function openPdfReader({ material, userId, load, onClose, initialPage, savePage }) {
   const dialog = document.createElement('dialog')
   dialog.className = 'pdf-reader'
   dialog.setAttribute('aria-labelledby', 'pdf-title')
@@ -179,6 +179,7 @@ export function openPdfReader({ material, userId, load, onClose }) {
     renderTask?.cancel()
     void loadingTask?.destroy().catch(() => {})
     dialog.remove()
+    if (documentPdf) savePage?.(page)
     onClose()
   }, { once: true })
 
@@ -209,7 +210,7 @@ export function openPdfReader({ material, userId, load, onClose }) {
       find('fieldset').disabled = false
       find('[data-query]').disabled = false
       find('[type="submit"]').disabled = false
-      await showPage(saved?.page)
+      await showPage(initialPage || saved?.page)
     } catch {
       if (!closed) status.textContent = 'Não foi possível abrir o PDF. Confira seu acesso ao material.'
     }
