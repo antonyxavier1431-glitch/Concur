@@ -1,9 +1,24 @@
 import { createClient } from '@supabase/supabase-js'
+import '@fontsource-variable/manrope'
+import '@fontsource-variable/fraunces'
+import brandMark from './concur-mark.svg'
+import studyPages from './study-pages.svg'
 import './style.css'
 
 const app = document.querySelector('#app')
 let supabase
 const sections = ['Visão geral', 'Concursos', 'Agenda', 'Materiais', 'Vídeos', 'Comunidade', 'Tarefas', 'Assistente']
+const sectionIcons = [
+  '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+  '<path d="M5 21h14M12 16v5M7 3h10v6a5 5 0 0 1-10 0ZM7 5H3v2a4 4 0 0 0 4 4m10-6h4v2a4 4 0 0 1-4 4"/>',
+  '<rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18m-13 5h3m3 0h2"/>',
+  '<path d="M4 19V4h12v15M4 19a2 2 0 0 1 2-2h10m-12 2a2 2 0 0 0 2 2h14V6m-12 2h5m-5 4h5"/>',
+  '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m10 9 5 3-5 3Z"/>',
+  '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2m1-15a3 3 0 0 1 0 6m2 3a5 5 0 0 1 3 4v2"/>',
+  '<rect x="4" y="5" width="16" height="16" rx="2"/><path d="M9 5V3h6v2M8 13l3 3 5-6"/>',
+  '<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9ZM19 15v6m-3-3h6"/>',
+]
+const playIcon = '<svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M8 5.7a.7.7 0 0 1 1.1-.6l10 6.3a.7.7 0 0 1 0 1.2l-10 6.3a.7.7 0 0 1-1.1-.6z"/></svg>'
 const number = new Intl.NumberFormat('pt-BR')
 const calendar = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium', timeZone: 'UTC' })
 let session
@@ -41,12 +56,19 @@ function formatDate(day) {
   return calendar.format(new Date(day))
 }
 
+function brand() {
+  return `<a class="brand" href="./"><img src="${brandMark}" alt="" width="40" height="40">Concur</a>`
+}
+
 function guest() {
   return `<div class="signin">
     <section class="intro">
-      <a class="brand" href="./"><span>C</span> Concur</a>
-      <div><h1>Organize seus estudos para concursos</h1>
-      <p>Planeje a semana, reúna seus materiais e acompanhe seu progresso até o dia da prova.</p></div>
+      ${brand()}
+      <div class="intro-copy">
+        <h1>Organize seus estudos para concursos</h1>
+        <p>Planeje a semana, reúna seus materiais e acompanhe seu progresso até o dia da prova.</p>
+      </div>
+      <img class="study-pages" src="${studyPages}" alt="" width="530" height="338">
     </section>
     <section class="access">
       <div class="access-inner">
@@ -188,7 +210,7 @@ function materialRow(row) {
   }
   if (video && driveId) {
     return `<button class="lesson-card" data-action="drive-preview" data-value="${id}">
-      <span class="lesson-play" aria-hidden="true">▶</span><span>${escape(row.name)}</span>
+      <span class="lesson-play">${playIcon}</span><span class="lesson-title">${escape(row.name)}</span>
     </button>`
   }
   return `<div class="list-row"><strong>${escape(row.name)}</strong>
@@ -303,12 +325,15 @@ function render() {
     content = views[section]()
   }
   app.innerHTML = `<div class="layout">
-    <aside><a class="brand" href="./"><span>C</span> Concur</a>
-      <nav aria-label="Navegação principal">${sections.map(name => `<button data-action="navigate"
-        data-value="${name}" ${section === name ? 'aria-current="page"' : ''}>${name}</button>`).join('')}</nav>
+    <aside>${brand()}
+      <nav aria-label="Navegação principal">${sections.map((name, index) => `<button data-action="navigate"
+        data-value="${name}" ${section === name ? 'aria-current="page"' : ''}>
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor"
+          stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${sectionIcons[index]}</svg>
+        <span>${name}</span></button>`).join('')}</nav>
       <button class="signout" data-action="logout">Sair da conta</button>
     </aside>
-    <div class="workspace"><header><h1>${section}</h1>
+    <div class="workspace"><header class="workspace-heading"><h1>${section}</h1>
       ${data?.profile?.name ? `<p>${escape(data.profile.name)}</p>` : ''}</header>
       ${status()}${content}
     </div>
