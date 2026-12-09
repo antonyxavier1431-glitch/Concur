@@ -3,7 +3,7 @@ import './style.css'
 
 const app = document.querySelector('#app')
 let supabase
-const sections = ['Visão geral', 'Concursos', 'Agenda', 'Materiais', 'Vídeos', 'Tarefas', 'Assistente']
+const sections = ['Visão geral', 'Concursos', 'Agenda', 'Materiais', 'Vídeos', 'Comunidade', 'Tarefas', 'Assistente']
 const number = new Intl.NumberFormat('pt-BR')
 const calendar = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium', timeZone: 'UTC' })
 let session
@@ -93,8 +93,8 @@ function dashboard() {
   </div>`
 }
 
-function contests() {
-  return data.contests.map(row => {
+function contestRows(contests) {
+  return contests.map(row => {
     const enrolled = data.enrollments.some(item => item.contest_id === row.id)
     const subjects = data.subjects.filter(subject => subject.contest_id === row.id)
     const date = row.details?.exam_date || row.exam_at
@@ -106,7 +106,27 @@ function contests() {
       ${subjects.length ? `<details><summary>Disciplinas (${subjects.length})</summary>
         <ul>${subjects.map(subject => `<li>${escape(subject.name)}${subject.question_count ? ' · ' + subject.question_count + ' questões' : ''}</li>`).join('')}</ul></details>` : ''}
     </article>`
-  }).join('') || empty('O catálogo ainda está vazio.')
+  }).join('')
+}
+
+function visibilityField() {
+  return `<label>Visibilidade<select name="visibility">
+    <option value="private" selected>Privado</option>
+    <option value="public">Público na comunidade</option>
+  </select></label>`
+}
+
+function contests() {
+  return `<section class="panel">
+    <details><summary>Adicionar concurso</summary>
+      <form data-action="contest-create">
+        <label>Nome do concurso<input name="title" required maxlength="150"></label>
+        <label>Cargo<input name="role" required maxlength="150"></label>
+        ${visibilityField()}
+        <button>Criar concurso</button>
+      </form>
+    </details>
+  </section>${contestRows(data.contests) || empty('Você ainda não tem concursos.')}`
 }
 
 function checklist(rows, type) {
@@ -120,12 +140,13 @@ function checklist(rows, type) {
 }
 
 function sharedAgenda() {
-  return `<section class="panel"><h2>Agenda compartilhada</h2>
+  return `<section class="panel"><h2>${data.sharedLibrary ? 'Agenda compartilhada' : 'Minha agenda'}</h2>
     <details><summary>Adicionar atividade</summary>
       <form data-action="agenda-create">
         <label>Título<input name="title" required maxlength="150"></label>
         <label>Data<input name="day" type="date" required></label>
         <label>Detalhes<textarea name="details" maxlength="1000"></textarea></label>
+        ${visibilityField()}
         <button>Adicionar à agenda</button>
       </form>
     </details>
@@ -142,6 +163,7 @@ function materials(videos = false) {
         <label>Link do Google Drive<input type="url" name="link" required></label>
         <label>Matéria<input name="subject" maxlength="160"></label>
         <label>Aula<input name="lesson" maxlength="160"></label>
+        ${visibilityField()}
         <button>Adicionar à biblioteca</button>
       </form>
     </details>
@@ -173,10 +195,10 @@ function materialRow(row) {
     <div class="material-actions">${actions}</div></div>`
 }
 
-function materialRows(filter, videos) {
+function materialRows(filter, videos, rows = data.materials) {
   const subjects = new Map()
   const ungrouped = []
-  for (const row of data.materials) {
+  for (const row of rows) {
     if ((row.mime_type === 'video/mp4') !== videos) continue
     const [subject, ...folders] = row.catalog_path ?? []
     const searchable = [row.name, subject, ...folders].join(' ').toLocaleLowerCase('pt-BR')
@@ -201,6 +223,20 @@ function materialRows(filter, videos) {
   })
   return groups.join('') + (ungrouped.length ? wrapRows(ungrouped) : '')
     || empty(filter ? 'Nenhum material corresponde à busca.' : 'Nenhum material disponível.')
+}
+
+function community() {
+  const { materials, contests, agenda } = data.community
+  return `<div class="community">
+    <section class="panel"><h2>PDFs</h2><div class="material-groups">${materialRows('', false, materials)}</div></section>
+    <section class="panel"><h2>Vídeos</h2><div class="course-videos material-groups">${materialRows('', true, materials)}</div></section>
+    <section class="panel"><h2>Agenda</h2>${agenda.length ? checklist(agenda, 'agenda') : empty('Nenhuma atividade pública.')}</section>
+    <section class="panel"><h2>Concursos</h2>${contestRows(contests) || empty('Nenhum concurso público.')}</section>
+  </div>`
+}
+
+function findMaterial(id) {
+  return data.materials.find(row => row.id === id) || data.community.materials.find(row => row.id === id)
 }
 
 function openDrivePreview(material) {
@@ -258,6 +294,7 @@ function render() {
       Agenda: sharedAgenda,
       Materiais: materials,
       Vídeos: () => materials(true),
+      Comunidade: community,
       Assistente: assistant,
       Tarefas: () => `<section class="panel"><form class="inline" data-action="task-create">
         <label>Nova tarefa<input name="title" required maxlength="150"></label><button>Adicionar</button>
@@ -343,11 +380,11 @@ app.addEventListener('submit', event => {
         const { data: result, error } = await supabase.auth.signUp({
           ...credentials, options: { data: { full_name: form.get('name').trim() }, emailRedirectTo: location.origin },
         })
-        if (error) throw new Error('Cadastro indisponível. O Concur aceita apenas e-mails convidados.')
+        if (error) throw new Error('Não foi possível criar a conta. Confira o e-mail e a senha e tente novamente.')
         if (!result.session) message = 'Confira seu e-mail para confirmar o cadastro.'
       } else {
         const { error } = await supabase.auth.signInWithPassword(credentials)
-        if (error) throw new Error('Não foi possível entrar. Use um e-mail convidado, confirmado e a senha da conta.')
+        if (error) throw new Error('Não foi possível entrar. Confira o e-mail e a senha ou confirme seu cadastro.')
       }
       return
     }
@@ -364,8 +401,11 @@ app.addEventListener('submit', event => {
       })
       message = 'Sessão registrada.'
     }
+    if (action === 'contest-create') {
+      await requestApi({ action, title: form.get('title'), role: form.get('role'), visibility: form.get('visibility') })
+    }
     if (action === 'agenda-create') {
-      await requestApi({ action, title: form.get('title'), day: form.get('day'), details: form.get('details') })
+      await requestApi({ action, title: form.get('title'), day: form.get('day'), details: form.get('details'), visibility: form.get('visibility') })
     }
     if (action === 'material-create') {
       const link = new URL(form.get('link'))
@@ -379,6 +419,7 @@ app.addEventListener('submit', event => {
       const catalogPath = lesson ? [subject || 'Outros materiais', lesson] : subject ? [subject] : []
       await requestApi({
         action, title: form.get('title'), driveId, catalogPath, mime: event.target.dataset.mime,
+        visibility: form.get('visibility'),
       })
     }
     if (action === 'task-create') {
@@ -399,7 +440,7 @@ app.addEventListener('click', event => {
   if (!button) return
   const { action, value: selected } = button.dataset
   if (action === 'drive-preview') {
-    const material = data.materials.find(item => item.id === selected)
+    const material = findMaterial(selected)
     openDrivePreview(material)
     return
   }
@@ -417,14 +458,14 @@ app.addEventListener('click', event => {
       await loadData()
     }
     if (action === 'agenda' || action === 'task') {
-      const rows = action === 'agenda' ? data.agenda : data.tasks
+      const rows = action === 'agenda' ? [...data.agenda, ...data.community.agenda] : data.tasks
       const row = rows.find(item => item.id === selected)
       await requestApi({ action, id: row.id, done: !row.done })
       await loadData()
     }
     if (action === 'read') {
       const userId = session.user.id
-      const material = data.materials.find(item => item.id === selected)
+      const material = findMaterial(selected)
       const { openPdfReader } = await import('./pdf-reader.js')
       if (session?.user.id === userId) {
         closeReader = openPdfReader({
@@ -438,7 +479,7 @@ app.addEventListener('click', event => {
       }
     }
     if (action === 'download') {
-      const row = data.materials.find(item => item.id === selected)
+      const row = findMaterial(selected)
       const file = await value(supabase.storage.from('materiais').download(row.storage_path))
       const download = document.createElement('a')
       download.href = URL.createObjectURL(file)

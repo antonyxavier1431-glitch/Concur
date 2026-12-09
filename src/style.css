@@ -171,3 +171,7 @@ details ul { margin-bottom: 0; }
   border-radius: 50%;
   background: #d1e8d8;
 }
+
+.community { display: grid; gap: 1rem; }
+.community > .panel { min-width: 0; }
+.community .material-groups details { margin-block: .6rem; }
