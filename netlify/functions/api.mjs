@@ -34,6 +34,19 @@ async function assistantRequest(url, key, token, prompt) {
   }
 }
 
+async function loadMaterials(supabase) {
+  const materials = []
+  const pageSize = 500
+  for (let start = 0; ; start += pageSize) {
+    const { data, error } = await supabase.from('materials')
+      .select('id,name,storage_path,mime_type,drive_file_id,catalog_path')
+      .order('name').order('id').range(start, start + pageSize - 1)
+    if (error) throw error
+    materials.push(...data)
+    if (data.length < pageSize) return materials
+  }
+}
+
 export default async function api(request) {
   const token = request.headers.get('authorization')
   const params = new URL(request.url).searchParams
@@ -69,16 +82,15 @@ export default async function api(request) {
         subjects: supabase.from('contest_subjects').select('contest_id,name,question_count').order('name'),
         enrollments: supabase.from('user_contests').select('contest_id'),
         agenda: supabase.from('agenda_items').select('id,day,title,details,done').order('day'),
-        materials: supabase.from('materials').select('id,name,storage_path').order('name'),
         sessions: supabase.from('study_sessions').select('category,started_at,ended_at').order('started_at', { ascending: false }),
         tasks: supabase.from('tasks').select('id,title,done').order('created_at', { ascending: false }),
       }
-      const entries = await Promise.all(Object.entries(queries).map(async ([name, query]) => {
+      const [materials, ...entries] = await Promise.all([loadMaterials(supabase), ...Object.entries(queries).map(async ([name, query]) => {
         const { data, error } = await query
         if (error) throw error
         return [name, data]
-      }))
-      return reply(Object.fromEntries(entries))
+      })])
+      return reply({ ...Object.fromEntries(entries), materials })
     }
 
     if (request.method !== 'POST') return reply({ error: 'Método indisponível.' }, 405)

@@ -3,7 +3,7 @@ import './style.css'
 
 const app = document.querySelector('#app')
 let supabase
-const sections = ['Visão geral', 'Concursos', 'Agenda', 'Materiais', 'Tarefas', 'Assistente']
+const sections = ['Visão geral', 'Concursos', 'Agenda', 'Materiais', 'Vídeos', 'Tarefas', 'Assistente']
 const number = new Intl.NumberFormat('pt-BR')
 const calendar = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium', timeZone: 'UTC' })
 let session
@@ -119,22 +119,88 @@ function checklist(rows, type) {
   return items || empty(type === 'agenda' ? 'Adicione um concurso para receber suas atividades na agenda.' : 'Você ainda não criou tarefas.')
 }
 
-function materials() {
+function materials(videos = false) {
   return `<section class="panel">
-    <h2>Biblioteca de PDFs</h2>
-    <label>Buscar materiais<input id="material-search" type="search" placeholder="Nome do PDF"></label>
-    <div id="material-list">${materialRows('')}</div>
+    <h2>${videos ? 'Aulas em vídeo' : 'Biblioteca de PDFs'}</h2>
+    <label>${videos ? 'Buscar aulas' : 'Buscar PDFs'}<input id="material-search" type="search" placeholder="Título, matéria ou aula"></label>
+    <div id="material-list" class="${videos ? 'course-videos' : ''}">${materialRows('', videos)}</div>
   </section>`
 }
 
-function materialRows(filter) {
-  return data.materials.filter(row => row.name.toLocaleLowerCase('pt-BR').includes(filter)).map(row =>
-    `<div class="list-row"><div><strong>${escape(row.name)}</strong><small>PDF</small></div>
-    <div class="material-actions">
-      <button data-action="read" data-value="${escape(row.id)}">Ler PDF</button>
-      <button class="secondary" data-action="download" data-value="${escape(row.id)}">Baixar</button>
-    </div></div>`
-  ).join('') || empty(filter ? 'Nenhum material corresponde à busca.' : 'Nenhum PDF disponível.')
+function materialRow(row) {
+  const id = escape(row.id)
+  const video = row.mime_type === 'video/mp4'
+  const driveId = /^[\w-]+$/.test(row.drive_file_id ?? '') ? row.drive_file_id : ''
+  let actions = ''
+  if (row.storage_path) {
+    if (!video) {
+      actions = `<button data-action="read" data-value="${id}">Ler PDF</button>
+        <button class="secondary" data-action="download" data-value="${id}">Baixar</button>`
+    }
+  }
+  if (driveId && !row.storage_path && !video) {
+    actions = `<button data-action="drive-preview" data-value="${id}">Ler PDF</button>`
+  }
+  if (video && driveId) {
+    return `<button class="lesson-card" data-action="drive-preview" data-value="${id}">
+      <span class="lesson-play" aria-hidden="true">▶</span><span>${escape(row.name)}</span>
+    </button>`
+  }
+  return `<div class="list-row"><strong>${escape(row.name)}</strong>
+    <div class="material-actions">${actions}</div></div>`
+}
+
+function materialRows(filter, videos) {
+  const subjects = new Map()
+  const ungrouped = []
+  for (const row of data.materials) {
+    if ((row.mime_type === 'video/mp4') !== videos) continue
+    const [subject, ...folders] = row.catalog_path ?? []
+    const searchable = [row.name, subject, ...folders].join(' ').toLocaleLowerCase('pt-BR')
+    if (!searchable.includes(filter)) continue
+    if (!subject) {
+      ungrouped.push(materialRow(row))
+      continue
+    }
+    if (!subjects.has(subject)) subjects.set(subject, new Map())
+    const lessons = subjects.get(subject)
+    const lesson = folders.join(' / ')
+    if (!lessons.has(lesson)) lessons.set(lesson, [])
+    lessons.get(lesson).push(materialRow(row))
+  }
+  const wrapRows = rows => videos ? `<div class="lesson-grid">${rows.join('')}</div>` : rows.join('')
+  const groups = [...subjects].sort(([a], [b]) => a.localeCompare(b, 'pt-BR')).map(([subject, lessons], index) => {
+    const content = [...lessons].sort(([a], [b]) => a.localeCompare(b, 'pt-BR')).map(([lesson, rows]) =>
+      lesson ? `<details ${filter ? 'open' : ''}><summary>${escape(lesson)}</summary>${wrapRows(rows)}</details>` : wrapRows(rows)
+    ).join('')
+    const open = filter || (videos && index === 0) ? 'open' : ''
+    return `<details ${open}><summary>${escape(subject)}</summary>${content}</details>`
+  })
+  return groups.join('') + (ungrouped.length ? wrapRows(ungrouped) : '')
+    || empty(filter ? 'Nenhum material corresponde à busca.' : 'Nenhum material disponível.')
+}
+
+function openDrivePreview(material) {
+  const driveId = material.drive_file_id
+  if (!/^[\w-]+$/.test(driveId ?? '')) throw new Error('Link do Google Drive indisponível.')
+  const url = `https://drive.google.com/file/d/${driveId}`
+  const dialog = document.createElement('dialog')
+  dialog.className = 'drive-preview'
+  dialog.setAttribute('aria-label', material.name)
+  dialog.innerHTML = `<div class="material-actions">
+    <form method="dialog"><button>Fechar</button></form>
+    <a href="${url}/view" target="_blank" rel="noopener noreferrer">Abrir no Drive</a>
+  </div>
+  <iframe title="${escape(material.name)}" src="${url}/preview"
+    referrerpolicy="no-referrer" allow="autoplay; fullscreen" allowfullscreen></iframe>`
+  dialog.addEventListener('close', () => {
+    dialog.remove()
+    closeReader = undefined
+    document.querySelector('[data-action="drive-preview"][data-value="' + CSS.escape(material.id) + '"]')?.focus()
+  }, { once: true })
+  document.body.append(dialog)
+  dialog.showModal()
+  closeReader = () => dialog.close()
 }
 
 function assistant() {
@@ -168,6 +234,7 @@ function render() {
       Concursos: contests,
       Agenda: () => '<section class="panel">' + checklist(data.agenda, 'agenda') + '</section>',
       Materiais: materials,
+      Vídeos: () => materials(true),
       Assistente: assistant,
       Tarefas: () => `<section class="panel"><form class="inline" data-action="task-create">
         <label>Nova tarefa<input name="title" required maxlength="150"></label><button>Adicionar</button>
@@ -282,13 +349,18 @@ app.addEventListener('submit', event => {
 
 app.addEventListener('input', event => {
   if (event.target.id !== 'material-search') return
-  document.querySelector('#material-list').innerHTML = materialRows(event.target.value.trim().toLocaleLowerCase('pt-BR'))
+  document.querySelector('#material-list').innerHTML = materialRows(event.target.value.trim().toLocaleLowerCase('pt-BR'), section === 'Vídeos')
 })
 
 app.addEventListener('click', event => {
   const button = event.target.closest('button[data-action]')
   if (!button) return
   const { action, value: selected } = button.dataset
+  if (action === 'drive-preview') {
+    const material = data.materials.find(item => item.id === selected)
+    openDrivePreview(material)
+    return
+  }
   operate(button, async () => {
     if (action === 'auth-mode') signingUp = !signingUp
     if (action === 'navigate') {

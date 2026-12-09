@@ -133,3 +133,41 @@ details ul { margin-bottom: 0; }
   .pdf-reader { width: calc(100% - .5rem); height: 96dvh; }
   .pdf-toolbar { padding-inline: .5rem; }
 }
+
+#material-list details { margin-block: .6rem; }
+#material-list details details { margin-inline-start: 1rem; }
+.drive-preview { width: min(56rem, calc(100% - 2rem)); }
+.drive-preview::backdrop { background: rgb(12 29 23 / 70%); }
+.drive-preview iframe { width: 100%; height: min(70dvh, 48rem); margin-top: .75rem; border: 0; }
+
+.course-videos > details {
+  border: 1px solid var(--line, #cbd8d0);
+  border-radius: .75rem;
+  padding: .9rem;
+}
+.course-videos summary { cursor: pointer; font-weight: 650; }
+.lesson-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: .65rem;
+  margin-block: .65rem;
+}
+.lesson-card {
+  display: flex;
+  align-items: center;
+  gap: .65rem;
+  border: 1px solid var(--line, #cbd8d0);
+  background: #f1f7f3;
+  color: #16392a;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.lesson-card:hover { background: #e2efe6; }
+.lesson-play {
+  display: grid;
+  place-items: center;
+  flex: 0 0 2rem;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: #d1e8d8;
+}
