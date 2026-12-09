@@ -1,0 +1,128 @@
+import { createClient } from '@supabase/supabase-js'
+
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i
+const isUuid = value => typeof value === 'string' && uuid.test(value)
+const reply = (data, status = 200) => Response.json(data, {
+  status,
+  headers: { 'Cache-Control': 'no-store' },
+})
+
+function publicKey(key) {
+  if (!key) return false
+  if (key.startsWith('sb_publishable_')) return true
+  try {
+    return JSON.parse(Buffer.from(key.split('.')[1], 'base64url').toString()).role === 'anon'
+  } catch {
+    return false
+  }
+}
+
+async function assistantRequest(url, key, token, prompt) {
+  try {
+    const response = await fetch(new URL('/functions/v1/ai-proxy', url), {
+      method: prompt === undefined ? 'GET' : 'POST',
+      headers: { Authorization: token, apikey: key, 'Content-Type': 'application/json' },
+      ...(prompt === undefined ? {} : { body: JSON.stringify({ prompt }) }),
+      signal: AbortSignal.timeout(prompt === undefined ? 2500 : 26000),
+    })
+    if (response.status === 404 || response.status === 502) return { configured: false }
+    if (!response.ok) throw new Error('Edge Function unavailable')
+    return await response.json()
+  } catch {
+    if (prompt === undefined) return { configured: false }
+    throw new Error('Edge Function unavailable')
+  }
+}
+
+export default async function api(request) {
+  const token = request.headers.get('authorization')
+  const params = new URL(request.url).searchParams
+  const configRequest = request.method === 'GET' && params.has('config')
+  if (!configRequest && !token?.startsWith('Bearer ')) {
+    return reply({ error: 'Entre na sua conta.' }, 401)
+  }
+
+  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL
+  const key = process.env.SUPABASE_PUBLISHABLE_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY
+  if (!url || !publicKey(key)) return reply({ error: 'Supabase indisponível.' }, 503)
+  if (configRequest) return reply({ url, key })
+  const supabase = createClient(url, key, {
+    auth: { persistSession: false, autoRefreshToken: false },
+    global: { headers: { Authorization: token } },
+  })
+
+  try {
+    const auth = await supabase.auth.getUser(token.slice(7))
+    if (auth.error || !auth.data.user) {
+      const upstream = !auth.error?.status || auth.error.status >= 500
+      return upstream
+        ? reply({ error: 'Autenticação temporariamente indisponível.' }, 503)
+        : reply({ error: 'Sessão expirada ou inválida.' }, 401)
+    }
+
+    if (request.method === 'GET') {
+      if (params.has('assistant')) return reply(await assistantRequest(url, key, token))
+      const queries = {
+        profile: supabase.from('profiles').select('name').eq('id', auth.data.user.id).maybeSingle(),
+        contests: supabase.from('contests').select('id,title,role,organizer,exam_at,details').order('title'),
+        subjects: supabase.from('contest_subjects').select('contest_id,name,question_count').order('name'),
+        enrollments: supabase.from('user_contests').select('contest_id'),
+        agenda: supabase.from('agenda_items').select('id,day,title,details,done').order('day'),
+        materials: supabase.from('materials').select('id,name,storage_path').order('name'),
+        sessions: supabase.from('study_sessions').select('category,started_at,ended_at').order('started_at', { ascending: false }),
+        tasks: supabase.from('tasks').select('id,title,done').order('created_at', { ascending: false }),
+      }
+      const entries = await Promise.all(Object.entries(queries).map(async ([name, query]) => {
+        const { data, error } = await query
+        if (error) throw error
+        return [name, data]
+      }))
+      return reply(Object.fromEntries(entries))
+    }
+
+    if (request.method !== 'POST') return reply({ error: 'Método indisponível.' }, 405)
+    const body = await request.json().catch(() => null)
+    if (!body || typeof body !== 'object') return reply({ error: 'Dados inválidos.' }, 400)
+    const { action, id, contest, done, minutes } = body
+    if (action === 'assistant') {
+      const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : ''
+      if (!prompt || prompt.length > 2000) return reply({ error: 'Escreva uma pergunta de até 2.000 caracteres.' }, 400)
+      try {
+        return reply(await assistantRequest(url, key, token, prompt))
+      } catch {
+        return reply({ error: 'O assistente está temporariamente indisponível.' }, 503)
+      }
+    }
+    const title = typeof body.title === 'string' ? body.title.trim() : ''
+    const category = typeof body.category === 'string' ? body.category.trim() : ''
+    let query
+    if (action === 'enroll' && isUuid(contest)) {
+      query = supabase.from('user_contests').insert({ contest_id: contest, active: true })
+    } else if (action === 'study' && isUuid(contest) && category && category.length <= 100
+      && Number.isInteger(minutes) && minutes >= 1 && minutes <= 1440) {
+      const ended = Date.now()
+      query = supabase.from('study_sessions').insert({
+        contest_id: contest, category, started_at: new Date(ended - minutes * 60000).toISOString(),
+        ended_at: new Date(ended).toISOString(),
+      })
+    } else if (action === 'task-create' && title && title.length <= 150) {
+      query = supabase.from('tasks').insert({ title })
+    } else if ((action === 'agenda' || action === 'task') && isUuid(id) && typeof done === 'boolean') {
+      query = supabase.from(action === 'agenda' ? 'agenda_items' : 'tasks').update({ done })
+        .eq('id', id).select('id').maybeSingle()
+    } else {
+      return reply({ error: 'Confira os dados informados.' }, 400)
+    }
+    const { data, error } = await query
+    if (error) throw error
+    if ((action === 'agenda' || action === 'task') && !data) {
+      return reply({ error: 'Item não encontrado.' }, 404)
+    }
+    return reply({ ok: true })
+  } catch (error) {
+    if (error.message === 'Limite do plano atingido') return reply({ error: error.message }, 409)
+    if (error.code === '23505') return reply({ error: 'Este item já existe.' }, 409)
+    if (error.code === '23503') return reply({ error: 'Concurso não encontrado.' }, 404)
+    return reply({ error: 'Não foi possível acessar os dados do Concur.' }, 502)
+  }
+}

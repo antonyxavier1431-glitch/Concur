@@ -1,0 +1,358 @@
+import { createClient } from '@supabase/supabase-js'
+import './style.css'
+
+const app = document.querySelector('#app')
+let supabase
+const sections = ['Visão geral', 'Concursos', 'Agenda', 'Materiais', 'Tarefas', 'Assistente']
+const number = new Intl.NumberFormat('pt-BR')
+const calendar = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'medium', timeZone: 'UTC' })
+let session
+let section = sections[0]
+let data
+let loading = true
+let message = ''
+let isError = false
+let signingUp = false
+let pending = false
+let assistantAnswer = ''
+let assistantStatus
+
+function escape(value) {
+  return String(value ?? '').replace(/[&<>"']/g, character => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[character])
+}
+
+function status() {
+  return '<p class="notice' + (isError ? ' error' : '') + '" role="' +
+    (isError ? 'alert' : 'status') + '">' + escape(message) + '</p>'
+}
+
+function empty(text) {
+  return '<p class="empty">' + escape(text) + '</p>'
+}
+
+function options(rows, name = 'title') {
+  return rows.map(row => `<option value="${escape(row.id)}">${escape(row[name])}</option>`).join('')
+}
+
+function formatDate(day) {
+  return calendar.format(new Date(day))
+}
+
+function guest() {
+  return `<div class="signin">
+    <section class="intro">
+      <a class="brand" href="./"><span>C</span> Concur</a>
+      <div><h1>Organize seus estudos para concursos</h1>
+      <p>Planeje a semana, reúna seus materiais e acompanhe seu progresso até o dia da prova.</p></div>
+    </section>
+    <section class="access">
+      <div class="access-inner">
+        <h2>${signingUp ? 'Crie sua conta' : 'Entre na sua conta'}</h2>
+        ${status()}
+        ${supabase ? `<form data-action="auth">
+          ${signingUp ? '<label>Nome<input name="name" autocomplete="name" required></label>' : ''}
+          <label>E-mail<input name="email" type="email" autocomplete="email" required></label>
+          <label>Senha<input name="password" type="password" minlength="6"
+            autocomplete="${signingUp ? 'new-password' : 'current-password'}" required></label>
+          <button type="submit">${signingUp ? 'Criar conta' : 'Entrar'}</button>
+        </form>
+        <button class="text-button" data-action="auth-mode">${signingUp ? 'Voltar para o login' : 'Criar uma conta'}</button>`
+          : '<p>Configure a URL e a chave pública do Supabase para habilitar o acesso.</p>'}
+      </div>
+    </section>
+  </div>`
+}
+
+function dashboard() {
+  const minutes = data.sessions.reduce((sum, row) =>
+    sum + Math.round((new Date(row.ended_at) - new Date(row.started_at)) / 60000), 0)
+  const plan = data.contests.filter(contest => data.enrollments.some(row => row.contest_id === contest.id))
+  return `<div class="metrics">
+    <article><span>Tempo registrado</span><strong>${number.format(minutes)} min</strong></article>
+    <article><span>Sessões de estudo</span><strong>${number.format(data.sessions.length)}</strong></article>
+    <article><span>Atividades concluídas</span><strong>${data.agenda.filter(row => row.done).length} / ${data.agenda.length}</strong></article>
+  </div>
+  <div class="columns">
+    <section class="panel"><h2>Registrar estudo</h2>
+      ${plan.length ? `<form data-action="study">
+        <label>Concurso<select name="contest" required>${options(plan)}</select></label>
+        <label>Atividade<input name="category" placeholder="Ex. Revisão de Português" required maxlength="100"></label>
+        <label>Duração em minutos<input name="minutes" type="number" min="1" max="1440" required></label>
+        <button>Salvar sessão</button>
+      </form>` : '<p>Adicione um concurso para registrar sessões de estudo.</p><button data-action="navigate" data-value="Concursos">Ver concursos</button>'}
+    </section>
+    <section class="panel"><h2>Últimas sessões</h2>
+      ${data.sessions.slice(0, 6).map(row => `<div class="list-row"><div><strong>${escape(row.category)}</strong>
+        <small>${formatDate(row.started_at)}</small></div>
+        <span>${Math.round((new Date(row.ended_at) - new Date(row.started_at)) / 60000)} min</span></div>`).join('')
+        || empty('Suas sessões registradas aparecerão aqui.')}
+    </section>
+  </div>`
+}
+
+function contests() {
+  return data.contests.map(row => {
+    const enrolled = data.enrollments.some(item => item.contest_id === row.id)
+    const subjects = data.subjects.filter(subject => subject.contest_id === row.id)
+    const date = row.details?.exam_date || row.exam_at
+    return `<article class="panel contest">
+      <div class="list-row"><div><small>${escape(row.organizer)}</small><h2>${escape(row.title)}</h2>
+      <p>${escape(row.role)}${date ? ' · Prova em ' + formatDate(date) : ''}</p></div>
+      <button data-action="enroll" data-value="${escape(row.id)}" ${enrolled ? 'disabled' : ''}>
+        ${enrolled ? 'No seu plano' : 'Adicionar ao plano'}</button></div>
+      ${subjects.length ? `<details><summary>Disciplinas (${subjects.length})</summary>
+        <ul>${subjects.map(subject => `<li>${escape(subject.name)}${subject.question_count ? ' · ' + subject.question_count + ' questões' : ''}</li>`).join('')}</ul></details>` : ''}
+    </article>`
+  }).join('') || empty('O catálogo ainda está vazio.')
+}
+
+function checklist(rows, type) {
+  const items = rows.map(row => `<div class="list-row">
+    <div><strong class="${row.done ? 'done' : ''}">${escape(row.title)}</strong>
+    ${row.day ? `<small>${formatDate(row.day)}</small>` : ''}
+    ${row.details ? `<small>${escape(row.details)}</small>` : ''}</div>
+    <button class="secondary" data-action="${type}" data-value="${escape(row.id)}">${row.done ? 'Reabrir' : 'Concluir'}</button>
+  </div>`).join('')
+  return items || empty(type === 'agenda' ? 'Adicione um concurso para receber suas atividades na agenda.' : 'Você ainda não criou tarefas.')
+}
+
+function materials() {
+  return `<section class="panel">
+    <h2>Biblioteca de PDFs</h2>
+    <label>Buscar materiais<input id="material-search" type="search" placeholder="Nome do PDF"></label>
+    <div id="material-list">${materialRows('')}</div>
+  </section>`
+}
+
+function materialRows(filter) {
+  return data.materials.filter(row => row.name.toLocaleLowerCase('pt-BR').includes(filter)).map(row =>
+    `<div class="list-row"><div><strong>${escape(row.name)}</strong><small>PDF</small></div>
+    <button class="secondary" data-action="download" data-value="${escape(row.id)}">Baixar</button></div>`
+  ).join('') || empty(filter ? 'Nenhum material corresponde à busca.' : 'Nenhum PDF disponível.')
+}
+
+function assistant() {
+  if (assistantStatus === null) {
+    return '<section class="panel"><p role="status">Verificando disponibilidade do assistente…</p></section>'
+  }
+  if (!assistantStatus?.configured) {
+    return '<section class="panel"><h2>IA não configurada</h2><p>Configure uma chave no Supabase para usar o assistente. A agenda, a biblioteca e as demais ferramentas continuam disponíveis.</p></section>'
+  }
+  return `<section class="panel"><h2>Assistente de estudo</h2>
+    <form data-action="assistant"><label>Pergunta<textarea name="prompt" rows="4" maxlength="2000" required></textarea></label>
+    <button>Perguntar</button></form>
+    ${assistantAnswer ? `<p class="assistant-answer">${escape(assistantAnswer)}</p>` : ''}
+  </section>`
+}
+
+function render() {
+  app.setAttribute('aria-busy', String(loading))
+  if (loading) {
+    app.innerHTML = '<p class="loading" role="status">Carregando Concur…</p>'
+    return
+  }
+  if (!session) {
+    app.innerHTML = guest()
+    return
+  }
+  let content = '<button data-action="reload">Tentar novamente</button>'
+  if (data) {
+    const views = {
+      'Visão geral': dashboard,
+      Concursos: contests,
+      Agenda: () => '<section class="panel">' + checklist(data.agenda, 'agenda') + '</section>',
+      Materiais: materials,
+      Assistente: assistant,
+      Tarefas: () => `<section class="panel"><form class="inline" data-action="task-create">
+        <label>Nova tarefa<input name="title" required maxlength="150"></label><button>Adicionar</button>
+        </form>${checklist(data.tasks, 'task')}</section>`,
+    }
+    content = views[section]()
+  }
+  app.innerHTML = `<div class="layout">
+    <aside><a class="brand" href="./"><span>C</span> Concur</a>
+      <nav aria-label="Navegação principal">${sections.map(name => `<button data-action="navigate"
+        data-value="${name}" ${section === name ? 'aria-current="page"' : ''}>${name}</button>`).join('')}</nav>
+      <button class="signout" data-action="logout">Sair da conta</button>
+    </aside>
+    <div class="workspace"><header><h1>${section}</h1>
+      ${data?.profile?.name ? `<p>${escape(data.profile.name)}</p>` : ''}</header>
+      ${status()}${content}
+    </div>
+  </div>`
+}
+
+async function value(query) {
+  const result = await query
+  if (result.error) throw result.error
+  return result.data
+}
+
+async function requestApi(body, path = '/api') {
+  const response = await fetch(path, {
+    method: body ? 'POST' : 'GET',
+    headers: {
+      Authorization: 'Bearer ' + session.access_token,
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  })
+  const result = await response.json()
+  if (!response.ok) throw new Error(result.error)
+  return result
+}
+
+async function loadAssistantStatus() {
+  if (!data || assistantStatus !== undefined) return
+  const current = session.user.id
+  assistantStatus = null
+  const result = await requestApi(undefined, '/api?assistant').catch(() => ({ configured: false }))
+  if (session?.user.id !== current || assistantStatus !== null) return
+  assistantStatus = result
+  if (section === 'Assistente') render()
+}
+
+async function loadData() {
+  const current = session?.user.id
+  if (!current) return
+  const next = await requestApi()
+  if (session?.user.id === current) data = next
+}
+
+async function operate(control, operation) {
+  if (pending) return
+  pending = true
+  if (control) control.disabled = true
+  message = ''
+  isError = false
+  try {
+    await operation()
+  } catch (error) {
+    isError = true
+    message = error.message || 'Não foi possível concluir a ação.'
+  } finally {
+    pending = false
+    render()
+  }
+}
+
+app.addEventListener('submit', event => {
+  event.preventDefault()
+  const form = new FormData(event.target)
+  const action = event.target.dataset.action
+  operate(event.submitter, async () => {
+    if (action === 'auth') {
+      const credentials = { email: form.get('email').trim(), password: form.get('password') }
+      if (signingUp) {
+        const result = await value(supabase.auth.signUp({
+          ...credentials, options: { data: { full_name: form.get('name').trim() }, emailRedirectTo: location.origin },
+        }))
+        if (!result.session) message = 'Confira seu e-mail para confirmar o cadastro.'
+      } else {
+        await value(supabase.auth.signInWithPassword(credentials))
+      }
+      return
+    }
+    if (action === 'assistant') {
+      const result = await requestApi({ action, prompt: form.get('prompt') })
+      assistantStatus = { configured: result.configured }
+      assistantAnswer = result.answer || ''
+      return
+    }
+    if (action === 'study') {
+      await requestApi({
+        action, contest: form.get('contest'), category: form.get('category'),
+        minutes: Number(form.get('minutes')),
+      })
+      message = 'Sessão registrada.'
+    }
+    if (action === 'task-create') {
+      await requestApi({ action, title: form.get('title') })
+      message = 'Tarefa adicionada.'
+    }
+    await loadData()
+  })
+})
+
+app.addEventListener('input', event => {
+  if (event.target.id !== 'material-search') return
+  document.querySelector('#material-list').innerHTML = materialRows(event.target.value.trim().toLocaleLowerCase('pt-BR'))
+})
+
+app.addEventListener('click', event => {
+  const button = event.target.closest('button[data-action]')
+  if (!button) return
+  const { action, value: selected } = button.dataset
+  operate(button, async () => {
+    if (action === 'auth-mode') signingUp = !signingUp
+    if (action === 'navigate') {
+      section = selected
+      if (section === 'Assistente') void loadAssistantStatus()
+    }
+    if (action === 'reload') await loadData()
+    if (action === 'logout') await value(supabase.auth.signOut())
+    if (action === 'enroll') {
+      await requestApi({ action, contest: selected })
+      message = 'Concurso adicionado. As atividades do concurso estão na sua agenda.'
+      await loadData()
+    }
+    if (action === 'agenda' || action === 'task') {
+      const rows = action === 'agenda' ? data.agenda : data.tasks
+      const row = rows.find(item => item.id === selected)
+      await requestApi({ action, id: row.id, done: !row.done })
+      await loadData()
+    }
+    if (action === 'download') {
+      const row = data.materials.find(item => item.id === selected)
+      const file = await value(supabase.storage.from('materiais').download(row.storage_path))
+      const download = document.createElement('a')
+      download.href = URL.createObjectURL(file)
+      download.download = row.name
+      download.click()
+      setTimeout(() => URL.revokeObjectURL(download.href), 30000)
+    }
+  })
+})
+
+async function initialize() {
+  render()
+  try {
+    const response = await fetch('/api?config')
+    if (!response.ok) throw new Error('Supabase indisponível.')
+    const { url, key } = await response.json()
+    supabase = createClient(url, key)
+  } catch {
+    loading = false
+    render()
+    return
+  }
+  supabase.auth.onAuthStateChange((_event, next) => {
+    const previousUser = session?.user.id
+    session = next
+    if (previousUser !== session?.user.id) {
+      data = undefined
+      assistantAnswer = ''
+      assistantStatus = undefined
+      section = sections[0]
+    }
+    loading = Boolean(session && !data)
+    render()
+    if (loading) {
+      setTimeout(async () => {
+        try {
+          await loadData()
+        } catch (error) {
+          isError = true
+          message = error.message
+        } finally {
+          loading = false
+          render()
+        }
+      }, 0)
+    }
+  })
+}
+
+initialize()

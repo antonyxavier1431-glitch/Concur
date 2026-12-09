@@ -1,0 +1,44 @@
+services:
+  - type: web
+    name: concur-freellmapi
+    runtime: docker
+    plan: free
+    dockerfilePath: ./deploy/freellmapi.Dockerfile
+    healthCheckPath: /api/ping
+    envVars:
+      - key: ENCRYPTION_KEY
+        generateValue: true
+      - key: PORT
+        value: "3001"
+      - key: HOST
+        value: "0.0.0.0"
+      - key: FREELLMAPI_HOST_BIND
+        value: "0.0.0.0"
+
+  - type: web
+    name: concur-omniroute
+    runtime: docker
+    plan: free
+    dockerfilePath: ./deploy/omniroute.Dockerfile
+    healthCheckPath: /healthz
+    envVars:
+      - key: INITIAL_PASSWORD
+        generateValue: true
+      - key: JWT_SECRET
+        generateValue: true
+      - key: API_KEY_SECRET
+        generateValue: true
+      - key: PORT
+        value: "20128"
+      - key: HOSTNAME
+        value: "0.0.0.0"
+      - key: DATA_DIR
+        value: /app/data
+      - key: AUTH_COOKIE_SECURE
+        value: "true"
+      - key: REQUIRE_API_KEY
+        value: "true"
+      - key: OMNIROUTE_MEMORY_MB
+        value: "320"
+      - key: NODE_OPTIONS
+        value: "--max-old-space-size=320"
