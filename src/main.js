@@ -16,6 +16,7 @@ let signingUp = false
 let pending = false
 let assistantAnswer = ''
 let assistantStatus
+let closeReader
 
 function escape(value) {
   return String(value ?? '').replace(/[&<>"']/g, character => ({
@@ -129,7 +130,10 @@ function materials() {
 function materialRows(filter) {
   return data.materials.filter(row => row.name.toLocaleLowerCase('pt-BR').includes(filter)).map(row =>
     `<div class="list-row"><div><strong>${escape(row.name)}</strong><small>PDF</small></div>
-    <button class="secondary" data-action="download" data-value="${escape(row.id)}">Baixar</button></div>`
+    <div class="material-actions">
+      <button data-action="read" data-value="${escape(row.id)}">Ler PDF</button>
+      <button class="secondary" data-action="download" data-value="${escape(row.id)}">Baixar</button>
+    </div></div>`
   ).join('') || empty(filter ? 'Nenhum material corresponde à busca.' : 'Nenhum PDF disponível.')
 }
 
@@ -304,6 +308,21 @@ app.addEventListener('click', event => {
       await requestApi({ action, id: row.id, done: !row.done })
       await loadData()
     }
+    if (action === 'read') {
+      const userId = session.user.id
+      const material = data.materials.find(item => item.id === selected)
+      const { openPdfReader } = await import('./pdf-reader.js')
+      if (session?.user.id === userId) {
+        closeReader = openPdfReader({
+          material, userId,
+          load: () => value(supabase.storage.from('materiais').download(material.storage_path)),
+          onClose: () => {
+            closeReader = undefined
+            document.querySelector('[data-action="read"][data-value="' + CSS.escape(material.id) + '"]')?.focus()
+          },
+        })
+      }
+    }
     if (action === 'download') {
       const row = data.materials.find(item => item.id === selected)
       const file = await value(supabase.storage.from('materiais').download(row.storage_path))
@@ -332,6 +351,7 @@ async function initialize() {
     const previousUser = session?.user.id
     session = next
     if (previousUser !== session?.user.id) {
+      closeReader?.()
       data = undefined
       assistantAnswer = ''
       assistantStatus = undefined

@@ -1,10 +1,11 @@
 import { Readable } from 'node:stream'
 import { defineConfig, loadEnv } from 'vite'
+import { viteStaticCopy } from 'vite-plugin-static-copy'
 import api from './netlify/functions/api.mjs'
 
 export default defineConfig(({ mode }) => {
   const config = loadEnv(mode, process.cwd(), [
-    'SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'VITE_SUPABASE_',
+    'SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'SUPABASE_ANON_KEY', 'VITE_SUPABASE_',
   ])
   function configure(server) {
     for (const [name, value] of Object.entries(config)) {
@@ -30,5 +31,15 @@ export default defineConfig(({ mode }) => {
       }
     })
   }
-  return { plugins: [{ name: 'concur-api', configureServer: configure, configurePreviewServer: configure }] }
+  return {
+    plugins: [
+      { name: 'concur-api', configureServer: configure, configurePreviewServer: configure },
+      viteStaticCopy({
+        targets: ['cmaps', 'standard_fonts', 'wasm', 'iccs'].map(directory => ({
+          src: 'node_modules/pdfjs-dist/' + directory,
+          dest: 'pdf-assets',
+        })),
+      }),
+    ],
+  }
 })

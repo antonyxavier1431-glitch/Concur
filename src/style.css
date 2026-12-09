@@ -99,3 +99,37 @@ details ul { margin-bottom: 0; }
 }
 
 .assistant-answer { margin-top: 1rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.material-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: .45rem; }
+.pdf-reader {
+  width: min(calc(100% - 1rem), 76rem); max-width: none; height: min(94dvh, 68rem);
+  border: 1px solid var(--line); border-radius: .8rem; padding: 0;
+  background: #fff; color: inherit; overflow: hidden;
+}
+.pdf-reader[open] { display: flex; flex-direction: column; }
+.pdf-reader::backdrop { background: rgb(12 29 23 / 70%); }
+.pdf-header, .pdf-toolbar {
+  display: flex; align-items: center; gap: .75rem; padding: .65rem .9rem;
+  border-bottom: 1px solid var(--line);
+}
+.pdf-header { justify-content: space-between; }
+.pdf-header h2 { min-width: 0; overflow-wrap: anywhere; }
+.pdf-toolbar { flex-wrap: wrap; align-items: end; }
+.pdf-toolbar fieldset, .pdf-toolbar form {
+  display: flex; flex-wrap: wrap; align-items: end; gap: .35rem; margin: 0;
+}
+.pdf-toolbar fieldset { border: 0; padding: 0; min-width: 0; }
+.pdf-toolbar legend { font-size: .82rem; color: var(--muted); }
+.pdf-toolbar button { padding: .45rem .6rem; }
+.pdf-toolbar input { padding: .35rem .45rem; }
+.pdf-toolbar input[type=number] { width: 4rem; }
+.pdf-toolbar input[type=search] { width: min(38vw, 15rem); }
+.pdf-reader [data-results]:empty, .pdf-reader [data-status]:empty { display: none; }
+.pdf-reader [data-results], .pdf-reader [data-status] { padding: .5rem .9rem; }
+.pdf-viewport { flex: 1; min-height: 0; overflow: auto; background: #e4ebe5; padding: 1rem; }
+.pdf-viewport canvas { margin-inline: auto; background: white; }
+.pdf-viewport canvas:not([hidden]) { display: block; }
+@media (max-width: 550px) {
+  #material-list .list-row { flex-wrap: wrap; }
+  .pdf-reader { width: calc(100% - .5rem); height: 96dvh; }
+  .pdf-toolbar { padding-inline: .5rem; }
+}

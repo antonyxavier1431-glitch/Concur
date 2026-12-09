@@ -44,6 +44,7 @@ export default async function api(request) {
 
   const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL
   const key = process.env.SUPABASE_PUBLISHABLE_KEY || process.env.VITE_SUPABASE_PUBLISHABLE_KEY
+    || process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY
   if (!url || !publicKey(key)) return reply({ error: 'Supabase indisponível.' }, 503)
   if (configRequest) return reply({ url, key })
   const supabase = createClient(url, key, {

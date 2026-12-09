@@ -21,9 +21,9 @@ ambiente de execução da função. A chave de serviço pertence ao processo de 
 ### Publicação no Netlify
 
 Use um site existente com `NETLIFY_AUTH_TOKEN` e `NETLIFY_SITE_ID`
-vinculados ao ambiente de execução. No site, configure `SUPABASE_URL` como
-`https://coibjhsojyojoyzrthdf.supabase.co` e vincule
-`SUPABASE_PUBLISHABLE_KEY` para a função. Em seguida, na raiz do repositório:
+vinculados ao ambiente de execução. No site, configure `VITE_SUPABASE_URL`
+como `https://coibjhsojyojoyzrthdf.supabase.co` e vincule
+`VITE_SUPABASE_ANON_KEY` para a função. Em seguida, na raiz do repositório:
 
 ```sh
 npm ci
@@ -51,6 +51,14 @@ Para importar, vincule `SUPABASE_URL` e `SUPABASE_SERVICE_ROLE_KEY` ao
 ambiente de execução e rode `npm run import:materials`. O destino é o bucket
 privado `materiais`. Uma nova execução com os mesmos arquivos retoma a
 importação sem duplicar seus registros.
+
+## Leitor de PDFs
+
+Em **Materiais**, escolha **Ler PDF**. Use o campo de página, os controles
+de zoom e a busca para navegar pelos resultados. O leitor guarda a última
+página e o zoom por material e conta neste navegador. A busca depende da
+camada de texto do PDF. Documentos digitalizados sem OCR podem ser lidos
+e ampliados.
 
 ## Assistente de estudo
 
