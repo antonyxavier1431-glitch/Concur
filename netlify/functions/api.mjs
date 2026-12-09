@@ -74,6 +74,10 @@ export default async function api(request) {
         : reply({ error: 'Sessão expirada ou inválida.' }, 401)
     }
 
+    const access = await supabase.rpc('concur_has_access')
+    if (access.error) throw access.error
+    if (!access.data) return reply({ error: 'Acesso reservado a contas convidadas com e-mail confirmado.' }, 403)
+
     if (request.method === 'GET') {
       if (params.has('assistant')) return reply(await assistantRequest(url, key, token))
       const queries = {
@@ -81,7 +85,7 @@ export default async function api(request) {
         contests: supabase.from('contests').select('id,title,role,organizer,exam_at,details').order('title'),
         subjects: supabase.from('contest_subjects').select('contest_id,name,question_count').order('name'),
         enrollments: supabase.from('user_contests').select('contest_id'),
-        agenda: supabase.from('agenda_items').select('id,day,title,details,done').order('day'),
+        agenda: supabase.from('agenda_items').select('id,day,title,details,agenda_progress(done)').order('day'),
         sessions: supabase.from('study_sessions').select('category,started_at,ended_at').order('started_at', { ascending: false }),
         tasks: supabase.from('tasks').select('id,title,done').order('created_at', { ascending: false }),
       }
@@ -90,7 +94,12 @@ export default async function api(request) {
         if (error) throw error
         return [name, data]
       })])
-      return reply({ ...Object.fromEntries(entries), materials })
+      const result = Object.fromEntries(entries)
+      result.agenda = result.agenda.map(({ agenda_progress, ...item }) => ({
+        ...item,
+        done: agenda_progress[0]?.done ?? false,
+      }))
+      return reply({ ...result, materials })
     }
 
     if (request.method !== 'POST') return reply({ error: 'Método indisponível.' }, 405)
@@ -108,6 +117,7 @@ export default async function api(request) {
     }
     const title = typeof body.title === 'string' ? body.title.trim() : ''
     const category = typeof body.category === 'string' ? body.category.trim() : ''
+    const details = typeof body.details === 'string' ? body.details.trim() : ''
     let query
     if (action === 'enroll' && isUuid(contest)) {
       query = supabase.from('user_contests').insert({ contest_id: contest, active: true })
@@ -120,9 +130,27 @@ export default async function api(request) {
       })
     } else if (action === 'task-create' && title && title.length <= 150) {
       query = supabase.from('tasks').insert({ title })
-    } else if ((action === 'agenda' || action === 'task') && isUuid(id) && typeof done === 'boolean') {
-      query = supabase.from(action === 'agenda' ? 'agenda_items' : 'tasks').update({ done })
-        .eq('id', id).select('id').maybeSingle()
+    } else if (action === 'agenda-create' && title && title.length <= 150 && details.length <= 1000
+      && typeof body.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.day)) {
+      query = supabase.from('agenda_items').insert({ title, day: body.day, details: details || null })
+    } else if (action === 'material-create' && title && title.length <= 180
+      && ['application/pdf', 'video/mp4'].includes(body.mime)
+      && typeof body.driveId === 'string' && /^[A-Za-z0-9_-]{10,150}$/.test(body.driveId)
+      && Array.isArray(body.catalogPath) && body.catalogPath.length <= 2
+      && body.catalogPath.every(part => typeof part === 'string' && part.trim() && part.length <= 160)) {
+      query = supabase.from('materials').insert({
+        name: title,
+        drive_file_id: body.driveId,
+        mime_type: body.mime,
+        storage_path: '',
+        catalog_path: body.catalogPath.map(part => part.trim()),
+      })
+    } else if (action === 'agenda' && isUuid(id) && typeof done === 'boolean') {
+      query = supabase.from('agenda_progress').upsert({
+        agenda_id: id, user_id: auth.data.user.id, done,
+      }, { onConflict: 'agenda_id,user_id' }).select('agenda_id').maybeSingle()
+    } else if (action === 'task' && isUuid(id) && typeof done === 'boolean') {
+      query = supabase.from('tasks').update({ done }).eq('id', id).select('id').maybeSingle()
     } else {
       return reply({ error: 'Confira os dados informados.' }, 400)
     }
@@ -135,7 +163,8 @@ export default async function api(request) {
   } catch (error) {
     if (error.message === 'Limite do plano atingido') return reply({ error: error.message }, 409)
     if (error.code === '23505') return reply({ error: 'Este item já existe.' }, 409)
-    if (error.code === '23503') return reply({ error: 'Concurso não encontrado.' }, 404)
+    if (error.code === '23503') return reply({ error: 'Item não encontrado.' }, 404)
+    if (error.code === '22008') return reply({ error: 'Confira a data informada.' }, 400)
     return reply({ error: 'Não foi possível acessar os dados do Concur.' }, 502)
   }
 }

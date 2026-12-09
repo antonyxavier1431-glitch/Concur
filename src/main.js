@@ -119,9 +119,32 @@ function checklist(rows, type) {
   return items || empty(type === 'agenda' ? 'Adicione um concurso para receber suas atividades na agenda.' : 'Você ainda não criou tarefas.')
 }
 
+function sharedAgenda() {
+  return `<section class="panel"><h2>Agenda compartilhada</h2>
+    <details><summary>Adicionar atividade</summary>
+      <form data-action="agenda-create">
+        <label>Título<input name="title" required maxlength="150"></label>
+        <label>Data<input name="day" type="date" required></label>
+        <label>Detalhes<textarea name="details" maxlength="1000"></textarea></label>
+        <button>Adicionar à agenda</button>
+      </form>
+    </details>
+    ${checklist(data.agenda, 'agenda')}
+  </section>`
+}
+
 function materials(videos = false) {
   return `<section class="panel">
     <h2>${videos ? 'Aulas em vídeo' : 'Biblioteca de PDFs'}</h2>
+    <details><summary>${videos ? 'Adicionar vídeo do Drive' : 'Adicionar PDF do Drive'}</summary>
+      <form data-action="material-create" data-mime="${videos ? 'video/mp4' : 'application/pdf'}">
+        <label>Título<input name="title" required maxlength="180"></label>
+        <label>Link do Google Drive<input type="url" name="link" required></label>
+        <label>Matéria<input name="subject" maxlength="160"></label>
+        <label>Aula<input name="lesson" maxlength="160"></label>
+        <button>Adicionar à biblioteca</button>
+      </form>
+    </details>
     <label>${videos ? 'Buscar aulas' : 'Buscar PDFs'}<input id="material-search" type="search" placeholder="Título, matéria ou aula"></label>
     <div id="material-list" class="${videos ? 'course-videos' : ''}">${materialRows('', videos)}</div>
   </section>`
@@ -232,7 +255,7 @@ function render() {
     const views = {
       'Visão geral': dashboard,
       Concursos: contests,
-      Agenda: () => '<section class="panel">' + checklist(data.agenda, 'agenda') + '</section>',
+      Agenda: sharedAgenda,
       Materiais: materials,
       Vídeos: () => materials(true),
       Assistente: assistant,
@@ -271,7 +294,7 @@ async function requestApi(body, path = '/api') {
     ...(body ? { body: JSON.stringify(body) } : {}),
   })
   const result = await response.json()
-  if (!response.ok) throw new Error(result.error)
+  if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status })
   return result
 }
 
@@ -317,12 +340,14 @@ app.addEventListener('submit', event => {
     if (action === 'auth') {
       const credentials = { email: form.get('email').trim(), password: form.get('password') }
       if (signingUp) {
-        const result = await value(supabase.auth.signUp({
+        const { data: result, error } = await supabase.auth.signUp({
           ...credentials, options: { data: { full_name: form.get('name').trim() }, emailRedirectTo: location.origin },
-        }))
+        })
+        if (error) throw new Error('Cadastro indisponível. O Concur aceita apenas e-mails convidados.')
         if (!result.session) message = 'Confira seu e-mail para confirmar o cadastro.'
       } else {
-        await value(supabase.auth.signInWithPassword(credentials))
+        const { error } = await supabase.auth.signInWithPassword(credentials)
+        if (error) throw new Error('Não foi possível entrar. Use um e-mail convidado, confirmado e a senha da conta.')
       }
       return
     }
@@ -338,6 +363,23 @@ app.addEventListener('submit', event => {
         minutes: Number(form.get('minutes')),
       })
       message = 'Sessão registrada.'
+    }
+    if (action === 'agenda-create') {
+      await requestApi({ action, title: form.get('title'), day: form.get('day'), details: form.get('details') })
+    }
+    if (action === 'material-create') {
+      const link = new URL(form.get('link'))
+      const driveId = link.origin === 'https://drive.google.com'
+        ? link.pathname.match(/^\/file\/d\/([A-Za-z0-9_-]+)(?:\/|$)/)?.[1]
+          || (link.pathname === '/open' ? link.searchParams.get('id') : null)
+        : null
+      if (!driveId) throw new Error('Informe o link de um arquivo do Google Drive.')
+      const subject = form.get('subject').trim()
+      const lesson = form.get('lesson').trim()
+      const catalogPath = lesson ? [subject || 'Outros materiais', lesson] : subject ? [subject] : []
+      await requestApi({
+        action, title: form.get('title'), driveId, catalogPath, mime: event.target.dataset.mime,
+      })
     }
     if (action === 'task-create') {
       await requestApi({ action, title: form.get('title') })
@@ -436,6 +478,7 @@ async function initialize() {
         try {
           await loadData()
         } catch (error) {
+          if (error.status === 403) await supabase.auth.signOut({ scope: 'local' })
           isError = true
           message = error.message
         } finally {
