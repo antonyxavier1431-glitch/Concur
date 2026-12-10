@@ -34,19 +34,6 @@ async function assistantRequest(url, key, token, prompt) {
   }
 }
 
-async function loadMaterials(supabase) {
-  const materials = []
-  const pageSize = 500
-  for (let start = 0; ; start += pageSize) {
-    const { data, error } = await supabase.from('materials')
-      .select('id,name,storage_path,mime_type,drive_file_id,catalog_path')
-      .order('name').order('id').range(start, start + pageSize - 1)
-    if (error) throw error
-    materials.push(...data)
-    if (data.length < pageSize) return materials
-  }
-}
-
 export default async function api(request) {
   const token = request.headers.get('authorization')
   const params = new URL(request.url).searchParams
@@ -80,9 +67,27 @@ export default async function api(request) {
 
     if (request.method === 'GET') {
       if (params.has('assistant')) return reply(await assistantRequest(url, key, token))
+      if (params.has('catalog')) {
+        const kind = params.get('catalog')
+        const pageText = params.get('page') ?? '0'
+        const term = (params.get('q') ?? '').trim()
+        const subject = (params.get('subject') ?? '').trim()
+        const page = Number(pageText)
+        if (!['pdf', 'video', 'all'].includes(kind) || !/^\d+$/.test(pageText)
+          || !Number.isSafeInteger(page) || page > 10000 || term.length > 240 || subject.length > 160) {
+          return reply({ error: 'Confira os filtros do catálogo.' }, 400)
+        }
+        const { data, error } = await supabase.rpc('concur_catalog', {
+          file_kind: kind, search_term: term, selected_subject: subject, page_number: page,
+        })
+        if (error) return reply({ error: 'Não foi possível carregar o catálogo. Tente novamente.' }, 503)
+        return reply(data)
+      }
       const queries = {
         sharedLibrary: supabase.rpc('concur_has_access'),
-        latestBookmark: supabase.from('study_bookmarks').select('material_id,position').order('updated_at', { ascending: false }).limit(1).maybeSingle(),
+        latestBookmark: supabase.from('study_bookmarks')
+          .select('material_id,position,materials(id,name,storage_path,mime_type,drive_file_id,catalog_path)')
+          .order('updated_at', { ascending: false }).limit(1).maybeSingle(),
         profile: supabase.from('profiles').select('name').eq('id', auth.data.user.id).maybeSingle(),
         contests: supabase.from('contests').select('id,title,role,organizer,exam_at,duration_minutes,details').order('title'),
         subjects: supabase.from('contest_subjects').select('id,contest_id,name,question_count,point_weight').order('name'),
@@ -91,18 +96,22 @@ export default async function api(request) {
         sessions: supabase.from('study_sessions').select('category,started_at,ended_at').order('started_at', { ascending: false }),
         tasks: supabase.from('tasks').select('id,title,done').order('created_at', { ascending: false }),
       }
-      const [materials, ...entries] = await Promise.all([loadMaterials(supabase), ...Object.entries(queries).map(async ([name, query]) => {
+      const entries = await Promise.all(Object.entries(queries).map(async ([name, query]) => {
         const { data, error } = await query
         if (error) throw error
         return [name, data]
-      })])
+      }))
       const result = Object.fromEntries(entries)
+      if (result.latestBookmark) {
+        const { materials, ...bookmark } = result.latestBookmark
+        result.latestBookmark = { ...bookmark, material: materials }
+      }
       result.agenda = result.agenda.map(({ agenda_progress, template_key, ...item }) => ({
         ...item,
         title: template_key ? item.title.replace(' e discursiva', '') : item.title,
         done: agenda_progress?.[0]?.done ?? false,
       }))
-      return reply({ ...result, materials })
+      return reply({ ...result, materials: [] })
     }
 
     if (request.method !== 'POST') return reply({ error: 'Método indisponível.' }, 405)

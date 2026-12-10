@@ -34,7 +34,13 @@ let signingUp = false
 let pending = false
 let closeReader
 let search = ''
+let searchCatalogItems = []
 let materialPage = 0
+const catalogs = {
+  pdf: { items: [], total: 0, subjects: [], page: 0, query: '', subject: '', loading: false, error: '', loaded: false, request: 0 },
+  video: { items: [], total: 0, subjects: [], page: 0, query: '', subject: '', loading: false, error: '', loaded: false, request: 0 },
+}
+let catalogSearchTimer
 let sidebarCompact = false
 let studyStartedAt = 0
 let recovering = false
@@ -77,6 +83,35 @@ function escape(value) {
 function status() {
   return '<p class="notice' + (isError ? ' error' : '') + '" role="' +
     (isError ? 'alert' : 'status') + '">' + escape(message) + '</p>'
+}
+
+function openFormDialog(returnAction, title, formMarkup) {
+  const trigger = document.activeElement
+  const dialog = document.createElement('dialog')
+  const titleId = 'concur-dialog-' + crypto.randomUUID()
+  dialog.className = 'form-dialog'
+  dialog.dataset.returnAction = returnAction
+  dialog.setAttribute('aria-labelledby', titleId)
+  dialog.innerHTML = `<header><h2 id="${titleId}">${escape(title)}</h2>
+    <button type="button" class="secondary" data-dialog-close>Fechar</button></header>
+    <p data-dialog-status role="status"></p>${formMarkup}`
+  dialog.addEventListener('click', event => {
+    if (event.target === dialog) dialog.close()
+  })
+  dialog.querySelector('[data-dialog-close]').addEventListener('click', () => dialog.close())
+  dialog.addEventListener('close', () => {
+    dialog.remove()
+    if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus()
+  }, { once: true })
+  app.append(dialog)
+  dialog.showModal()
+  dialog.querySelector('input, textarea, select, button[type="submit"]')?.focus()
+}
+
+function openTaskDialog() {
+  openFormDialog('task-dialog', 'Nova tarefa', `<form data-action="task-create">
+    <label>Nova tarefa<input name="title" required maxlength="150"></label>
+    <button>Adicionar</button></form>`)
 }
 
 function empty(text) {
@@ -122,7 +157,7 @@ function guest() {
         <details><summary>Reenviar confirmação</summary>
           <form data-action="resend"><label>E-mail<input name="email" type="email" required autocomplete="email"></label><button>Reenviar confirmação</button></form>
         </details>${legalLinks}`
-          : '<p>Configure a URL e a chave pública do Supabase para habilitar o acesso.</p>'}
+          : '<p>Não foi possível conectar ao Concur.</p><button type="button" data-action="initialize">Tentar novamente</button>'}
       </div>
     </section>
   </div>`
@@ -159,7 +194,7 @@ function dashboard() {
 }
 
 function continueStudying() {
-  const material = data.materials.find(row => row.id === data.latestBookmark?.material_id)
+  const material = data.latestBookmark?.material ?? data.materials.find(row => row.id === data.latestBookmark?.material_id)
   const question = practice.last()
   return `<section class="panel"><h2>Continuar estudando</h2>
     ${material ? `<p>${escape(material.name)}</p><button data-action="${material.storage_path ? 'read' : 'drive-preview'}" data-value="${material.id}">Retomar material</button>` : empty('Abra um PDF ou vídeo para retomar por aqui.')}
@@ -220,6 +255,13 @@ function sharedAgenda() {
 }
 
 function materials(videos = false) {
+  const kind = videos ? 'video' : 'pdf'
+  const catalog = catalogs[kind]
+  const subjectOptions = catalog.subjects.map(subject => `<option value="${escape(subject.name)}" ${catalog.subject === subject.name ? 'selected' : ''}>${escape(subject.name)}</option>`).join('')
+  const pager = catalog.total > 24 ? `<div class="pager">
+    <button class="secondary" data-action="catalog-page" data-value="-1" ${catalog.page === 0 || catalog.loading ? 'disabled' : ''}>Anterior</button>
+    <span>Página ${catalog.page + 1} / ${Math.ceil(catalog.total / 24)} · ${catalog.total} itens</span>
+    <button class="secondary" data-action="catalog-page" data-value="1" ${(catalog.page + 1) * 24 >= catalog.total || catalog.loading ? 'disabled' : ''}>Próxima</button></div>` : `<p class="catalog-count">${catalog.total} itens</p>`
   return `<section class="panel">
     <h2>${videos ? 'Aulas em vídeo' : 'Biblioteca de PDFs'}</h2>
     <details><summary>${videos ? 'Adicionar vídeo do Drive' : 'Adicionar PDF do Drive'}</summary>
@@ -237,8 +279,12 @@ function materials(videos = false) {
       <label>Matéria<input name="subject" maxlength="160"></label>
       <button>Importar PDF</button><small data-import-status role="status"></small>
     </form></details>`}
-    <label>${videos ? 'Buscar aulas' : 'Buscar PDFs'}<input id="material-search" type="search" placeholder="Título, matéria ou aula"></label>
-    <div id="material-list" class="${videos ? 'course-videos' : ''}">${materialRows('', videos)}</div>
+    <label>${videos ? 'Buscar aulas' : 'Buscar PDFs'}<input id="material-search" type="search" value="${escape(catalog.query)}" placeholder="Título, matéria ou aula"></label>
+    <label>Matéria<select id="material-subject"><option value="">Todas as matérias</option>${subjectOptions}</select></label>
+    <div id="material-list" class="${videos ? 'course-videos' : ''}" aria-busy="${catalog.loading}">${catalog.loading
+      ? '<p class="loading" role="status"><span class="spinner" aria-hidden="true"></span>Carregando catálogo…</p>'
+      : catalog.error ? `<p role="alert">${escape(catalog.error)}</p><button data-action="catalog-retry">Tentar novamente</button>`
+        : catalog.items.length ? materialRows('', videos, catalog.items) + pager : empty(catalog.query ? 'Nenhum material corresponde à busca.' : 'Nenhum material disponível.')}</div>
   </section>`
 }
 
@@ -302,6 +348,37 @@ function materialRows(filter, videos, rows = data.materials) {
 
 function findMaterial(id) {
   return data.materials.find(row => row.id === id)
+    ?? catalogs.pdf.items.find(row => row.id === id)
+    ?? catalogs.video.items.find(row => row.id === id)
+    ?? searchCatalogItems.find(row => row.id === id)
+}
+
+async function loadCatalog(videos = section === 'Vídeos') {
+  if (!session) return
+  const catalog = catalogs[videos ? 'video' : 'pdf']
+  const request = ++catalog.request
+  catalog.loading = true
+  catalog.error = ''
+  render()
+  try {
+    const params = new URLSearchParams({ catalog: videos ? 'video' : 'pdf', page: String(catalog.page) })
+    if (catalog.query) params.set('q', catalog.query)
+    if (catalog.subject) params.set('subject', catalog.subject)
+    const result = await requestApi(null, '/api?' + params.toString())
+    if (catalog.request !== request) return
+    catalog.items = result.items ?? []
+    catalog.total = Number(result.total) || 0
+    catalog.subjects = result.subjects ?? []
+    catalog.loaded = true
+  } catch (error) {
+    if (catalog.request !== request) return
+    catalog.error = error.message || 'Não foi possível carregar o catálogo.'
+  } finally {
+    if (catalog.request === request) {
+      catalog.loading = false
+      render()
+    }
+  }
 }
 
 async function loadBookmark(id) {
@@ -328,22 +405,64 @@ async function openDrivePreview(material) {
   if (!/^[\w-]+$/.test(driveId ?? '')) throw new Error('Link do Google Drive indisponível.')
   const url = `https://drive.google.com/file/d/${driveId}`
   const user = session?.user.id
-  const position = await loadBookmark(material.id)
-  if (session?.user.id !== user) return
+  const trigger = document.activeElement
+  const positionPromise = loadBookmark(material.id)
   const dialog = document.createElement('dialog')
   dialog.className = 'drive-preview'
   dialog.setAttribute('aria-label', material.name)
   dialog.innerHTML = `<div class="material-actions">
     <form method="dialog"><button>Fechar</button></form>
     <a href="${url}/view" target="_blank" rel="noopener noreferrer">Abrir no Drive</a>
+    <button type="button" class="secondary" data-drive-retry hidden>Tentar novamente</button>
   </div>
   <form class="bookmark-form">
-    <label>${material.mime_type === 'video/mp4' ? 'Minuto marcado' : 'Página marcada'}<input type="number" name="position" min="0" max="100000" value="${position ?? ''}"></label>
+    <label>${material.mime_type === 'video/mp4' ? 'Minuto marcado' : 'Página marcada'}<input type="number" name="position" min="0" max="100000"></label>
     <button type="submit" class="secondary">Salvar posição</button>
     <small role="status"></small>
   </form>
-  <iframe title="${escape(material.name)}" src="${url}/preview"
-    referrerpolicy="no-referrer" allow="autoplay; fullscreen" allowfullscreen></iframe>`
+  <p class="preview-status" data-drive-status role="status"><span class="spinner" aria-hidden="true"></span>Carregando prévia do Drive…</p>
+  <small class="preview-hint">A prévia exige uma sessão Google com acesso ao arquivo.</small>
+  <div class="preview-frame-slot"></div>`
+  const previewStatus = dialog.querySelector('[data-drive-status]')
+  const retry = dialog.querySelector('[data-drive-retry]')
+  const frameSlot = dialog.querySelector('.preview-frame-slot')
+  let loadTimer
+  function startPreview() {
+    clearTimeout(loadTimer)
+    retry.hidden = true
+    previewStatus.hidden = false
+    previewStatus.classList.remove('error')
+    previewStatus.setAttribute('role', 'status')
+    previewStatus.innerHTML = '<span class="spinner" aria-hidden="true"></span>Carregando prévia do Drive…'
+    const frame = document.createElement('iframe')
+    frame.title = material.name
+    frame.referrerPolicy = 'no-referrer'
+    frame.allow = 'autoplay; fullscreen'
+    frame.allowFullscreen = true
+    frame.addEventListener('load', () => {
+      if (!dialog.open || frameSlot.firstElementChild !== frame) return
+      clearTimeout(loadTimer)
+      previewStatus.hidden = true
+    }, { once: true })
+    frame.addEventListener('error', () => {
+      if (!dialog.open || frameSlot.firstElementChild !== frame) return
+      clearTimeout(loadTimer)
+      previewStatus.classList.add('error')
+      previewStatus.setAttribute('role', 'alert')
+      previewStatus.textContent = 'Não foi possível abrir a prévia. Entre na conta Google que tem acesso e tente novamente.'
+      retry.hidden = false
+    }, { once: true })
+    frameSlot.replaceChildren(frame)
+    frame.src = url + '/preview'
+    loadTimer = setTimeout(() => {
+      if (!dialog.open || frameSlot.firstElementChild !== frame) return
+      previewStatus.classList.add('error')
+      previewStatus.setAttribute('role', 'alert')
+      previewStatus.textContent = 'A prévia não respondeu. Entre na conta Google que tem acesso ao arquivo e tente novamente.'
+      retry.hidden = false
+    }, 15000)
+  }
+  retry.addEventListener('click', startPreview)
   dialog.querySelector('.bookmark-form').addEventListener('submit', async event => {
     event.preventDefault()
     if (session?.user.id !== user) return
@@ -354,21 +473,28 @@ async function openDrivePreview(material) {
       status.textContent = 'Posição salva.'
     } catch { status.textContent = 'Não foi possível salvar. Tente novamente.' }
   })
-  void saveBookmark(material.id, position).catch(() => {})
   dialog.addEventListener('close', () => {
+    clearTimeout(loadTimer)
     dialog.remove()
     closeReader = undefined
-    document.querySelector('[data-action="drive-preview"][data-value="' + CSS.escape(material.id) + '"]')?.focus()
+    if (trigger instanceof HTMLElement && trigger.isConnected) trigger.focus()
+    else document.querySelector('[data-action="drive-preview"][data-value="' + CSS.escape(material.id) + '"]')?.focus()
   }, { once: true })
   document.body.append(dialog)
   dialog.showModal()
   closeReader = () => dialog.close()
+  startPreview()
+  const position = await positionPromise
+  if (dialog.open && session?.user.id === user) {
+    dialog.querySelector('.bookmark-form input').value = position ?? ''
+    void saveBookmark(material.id, position).catch(() => {})
+  }
 }
 
 function searchResults() {
   const query = norm(search.trim())
   if (!query) return empty('Busque por título, matéria, aula ou enunciado.')
-  const materials = data.materials.filter(row => textMatches.includes(row.id) || norm([row.name, ...(row.catalog_path || [])].join(' ')).includes(query))
+  const materials = searchCatalogItems
   const questions = practice.questions().filter(row => norm(row.prompt).includes(query))
   const results = [
     ...materials.map(row => `<div class="list-row"><strong>${escape(row.name)}</strong><button class="secondary" data-action="${row.storage_path ? 'read' : 'drive-preview'}" data-value="${row.id}">Abrir</button></div>`),
@@ -390,7 +516,7 @@ function render() {
     return
   }
   if (loading) {
-    app.innerHTML = '<p class="loading" role="status">Carregando Concur…</p>'
+    app.innerHTML = '<p class="loading" role="status"><span class="spinner" aria-hidden="true"></span>Carregando Concur…</p>'
     return
   }
   if (!session) {
@@ -408,9 +534,8 @@ function render() {
       Estudar: practice.view,
       Configurações: () => settings(data.profile, escape, getPreferences()),
       Busca: searchResults,
-      Tarefas: () => `<section class="panel"><form class="inline" data-action="task-create">
-        <label>Nova tarefa<input name="title" required maxlength="150"></label><button>Adicionar</button>
-        </form>${checklist(data.tasks, 'task')}</section>`,
+      Tarefas: () => `<section class="panel"><button data-action="task-dialog">Adicionar tarefa</button>
+        ${checklist(data.tasks, 'task')}</section>`,
     }
     content = views[section]()
   }
@@ -430,6 +555,10 @@ function render() {
       ${status()}${content}
     </div>
   </div>`
+  if (session && (section === 'Materiais' || section === 'Vídeos')) {
+    const catalog = catalogs[section === 'Vídeos' ? 'video' : 'pdf']
+    if (!catalog.loaded && !catalog.loading && !catalog.error) void loadCatalog(section === 'Vídeos')
+  }
 }
 
 async function value(query) {
@@ -439,14 +568,20 @@ async function value(query) {
 }
 
 async function requestApi(body, path = '/api') {
-  const response = await fetch(path, {
-    method: body ? 'POST' : 'GET',
-    headers: {
-      Authorization: 'Bearer ' + session.access_token,
-      ...(body ? { 'Content-Type': 'application/json' } : {}),
-    },
-    ...(body ? { body: JSON.stringify(body) } : {}),
-  })
+  let response
+  try {
+    response = await fetch(path, {
+      method: body ? 'POST' : 'GET',
+      headers: {
+        Authorization: 'Bearer ' + session.access_token,
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+      signal: AbortSignal.timeout(15000),
+    })
+  } catch {
+    throw new Error('A conexão com o Concur demorou demais. Tente novamente.')
+  }
   const result = await response.json()
   if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status })
   return result
@@ -461,6 +596,8 @@ async function loadData() {
 
 async function operate(control, operation) {
   if (pending) return
+  const dialog = control?.closest('dialog')
+  const returnAction = dialog?.dataset.returnAction
   pending = true
   if (control) control.disabled = true
   message = ''
@@ -472,7 +609,18 @@ async function operate(control, operation) {
     message = error.message || 'Não foi possível concluir a ação.'
   } finally {
     pending = false
+    if (dialog?.open && isError) {
+      const inlineStatus = dialog.querySelector('[data-dialog-status]')
+      if (inlineStatus) {
+        inlineStatus.textContent = message
+        inlineStatus.setAttribute('role', 'alert')
+      }
+      if (control) control.disabled = false
+      return
+    }
+    if (dialog?.open) dialog.close()
     render()
+    if (returnAction) app.querySelector('[data-action="' + CSS.escape(returnAction) + '"]')?.focus()
   }
 }
 
@@ -498,9 +646,9 @@ app.addEventListener('submit', event => {
       section = 'Busca'
       materialPage = 0
       textMatches = []
-      const result = await supabase.from('material_chunks').select('material_id')
-        .textSearch('search_vector', search, { type: 'plain', config: 'portuguese' }).limit(100)
-      if (!result.error) textMatches = [...new Set(result.data.map(row => row.material_id))]
+      const params = new URLSearchParams({ catalog: 'all', q: search, page: '0' })
+      const result = await requestApi(null, '/api?' + params.toString())
+      searchCatalogItems = result.items ?? []
       await practice.refresh().catch(() => {})
       return
     }
@@ -591,6 +739,7 @@ app.addEventListener('submit', event => {
     if (action === 'task-create') {
       await requestApi({ action, title: form.get('title') })
       message = 'Tarefa adicionada.'
+      event.target.closest('dialog')?.close()
     }
     await loadData()
   })
@@ -599,8 +748,23 @@ app.addEventListener('submit', event => {
 app.addEventListener('input', event => {
   if (event.target.id === 'practice-subject') { practice.filter(event.target.value); render(); return }
   if (event.target.id !== 'material-search') return
-  materialPage = 0
-  document.querySelector('#material-list').innerHTML = materialRows(event.target.value.trim(), section === 'Vídeos')
+  const catalog = catalogs[section === 'Vídeos' ? 'video' : 'pdf']
+  catalog.query = event.target.value.trim()
+  catalog.page = 0
+  catalog.loaded = false
+  catalog.loading = false
+  catalog.request++
+  clearTimeout(catalogSearchTimer)
+  catalogSearchTimer = setTimeout(() => { void loadCatalog(section === 'Vídeos') }, 250)
+})
+
+app.addEventListener('change', event => {
+  if (event.target.id !== 'material-subject') return
+  const catalog = catalogs[section === 'Vídeos' ? 'video' : 'pdf']
+  catalog.subject = event.target.value
+  catalog.page = 0
+  catalog.loaded = false
+  void loadCatalog(section === 'Vídeos')
 })
 
 app.addEventListener('click', event => {
@@ -612,9 +776,19 @@ app.addEventListener('click', event => {
     return
   }
   if (action === 'catalog-page') {
-    materialPage += Number(selected)
-    if (section === 'Busca') render()
-    else document.querySelector('#material-list').innerHTML = materialRows(document.querySelector('#material-search').value.trim(), section === 'Vídeos')
+    if (section === 'Busca') {
+      materialPage += Number(selected)
+      render()
+    } else {
+      const catalog = catalogs[section === 'Vídeos' ? 'video' : 'pdf']
+      catalog.page = Math.max(0, catalog.page + Number(selected))
+      catalog.loaded = false
+      void loadCatalog(section === 'Vídeos')
+    }
+    return
+  }
+  if (action === 'catalog-retry') {
+    void loadCatalog(section === 'Vídeos')
     return
   }
   if (action === 'study-timer') {
@@ -632,6 +806,14 @@ app.addEventListener('click', event => {
   if (action === 'drive-preview') {
     const material = findMaterial(selected)
     void openDrivePreview(material).catch(error => { isError = true; message = error.message; render() })
+    return
+  }
+  if (action === 'task-dialog') {
+    openTaskDialog()
+    return
+  }
+  if (action === 'initialize') {
+    void initialize()
     return
   }
   operate(button, async () => {
@@ -685,9 +867,12 @@ app.addEventListener('click', event => {
 })
 
 async function initialize() {
+  loading = true
+  message = ''
+  isError = false
   render()
   try {
-    const response = await fetch('/api?config')
+    const response = await fetch('/api?config', { signal: AbortSignal.timeout(12000) })
     if (!response.ok) throw new Error('Supabase indisponível.')
     const { url, key } = await response.json()
     supabase = createClient(url, key)

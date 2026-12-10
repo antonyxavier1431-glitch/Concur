@@ -36,7 +36,8 @@ export function openPdfReader({ material, userId, load, onClose, initialPage, sa
     </div>
     <p data-results role="status"></p>
     <div class="pdf-viewport" tabindex="0" aria-label="Área de leitura">
-      <p data-status role="status">Carregando PDF…</p>
+      <p data-status role="status"><span class="spinner" aria-hidden="true"></span>Carregando PDF…</p>
+      <button type="button" data-retry hidden>Tentar novamente</button>
       <canvas hidden></canvas>
     </div>`
 
@@ -44,6 +45,7 @@ export function openPdfReader({ material, userId, load, onClose, initialPage, sa
   const viewport = find('.pdf-viewport')
   const canvas = find('canvas')
   const status = find('[data-status]')
+  const retry = find('[data-retry]')
   const results = find('[data-results]')
   const pageInput = find('[data-page]')
   const previous = find('[data-prev]')
@@ -72,6 +74,17 @@ export function openPdfReader({ material, userId, load, onClose, initialPage, sa
   let matchIndex = 0
   let closed = false
 
+  function setStatus(message, isLoading = false) {
+    status.replaceChildren()
+    if (isLoading) {
+      const spinner = document.createElement('span')
+      spinner.className = 'spinner'
+      spinner.setAttribute('aria-hidden', 'true')
+      status.append(spinner, document.createTextNode(' '))
+    }
+    status.append(document.createTextNode(message))
+  }
+
   async function showPage(requested = page) {
     if (!Number.isInteger(requested)) requested = page
     page = Math.min(documentPdf.numPages, Math.max(1, requested))
@@ -84,7 +97,8 @@ export function openPdfReader({ material, userId, load, onClose, initialPage, sa
     less.disabled = zoom <= .5
     more.disabled = zoom >= 3
     fit.textContent = Math.round(zoom * 100) + '%'
-    status.textContent = 'Carregando página…'
+    retry.hidden = true
+    setStatus('Carregando página…', true)
     canvas.hidden = true
     try {
       const source = await documentPdf.getPage(current)
@@ -101,7 +115,7 @@ export function openPdfReader({ material, userId, load, onClose, initialPage, sa
       if (closed || version !== renderVersion) return
       canvas.setAttribute('aria-label', 'Página ' + current + ' de ' + documentPdf.numPages)
       canvas.hidden = false
-      status.textContent = ''
+        setStatus('')
       viewport.scrollTo(0, 0)
       try {
         localStorage.setItem(progressKey, JSON.stringify({ page: current, zoom }))
@@ -110,7 +124,8 @@ export function openPdfReader({ material, userId, load, onClose, initialPage, sa
       }
     } catch (error) {
       if (!closed && version === renderVersion && error.name !== 'RenderingCancelledException') {
-        status.textContent = 'Não foi possível exibir esta página.'
+        setStatus('Não foi possível exibir esta página.')
+        retry.hidden = false
       }
     }
   }
@@ -174,6 +189,16 @@ export function openPdfReader({ material, userId, load, onClose, initialPage, sa
   previousMatch.addEventListener('click', () => showMatch(matchIndex - 1))
   nextMatch.addEventListener('click', () => showMatch(matchIndex + 1))
   find('[data-close]').addEventListener('click', () => dialog.close())
+  retry.addEventListener('click', () => {
+    retry.hidden = true
+    if (documentPdf) {
+      void showPage()
+      return
+    }
+    void loadingTask?.destroy().catch(() => {})
+    loadingTask = undefined
+    void initialize()
+  })
   dialog.addEventListener('close', () => {
     closed = true
     renderTask?.cancel()
@@ -188,6 +213,8 @@ export function openPdfReader({ material, userId, load, onClose, initialPage, sa
   dialog.showModal()
 
   async function initialize() {
+    retry.hidden = true
+    setStatus('Carregando PDF…', true)
     try {
       const file = await load()
       if (closed) return
@@ -212,7 +239,10 @@ export function openPdfReader({ material, userId, load, onClose, initialPage, sa
       find('[type="submit"]').disabled = false
       await showPage(initialPage || saved?.page)
     } catch {
-      if (!closed) status.textContent = 'Não foi possível abrir o PDF. Confira seu acesso ao material.'
+      if (!closed) {
+        setStatus('Não foi possível abrir o PDF. Confira seu acesso ao material.')
+        retry.hidden = false
+      }
     }
   }
   void initialize()
