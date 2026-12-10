@@ -115,7 +115,7 @@ export function openPdfReader({ material, userId, load, onClose, initialPage, sa
       if (closed || version !== renderVersion) return
       canvas.setAttribute('aria-label', 'Página ' + current + ' de ' + documentPdf.numPages)
       canvas.hidden = false
-        setStatus('')
+      setStatus('')
       viewport.scrollTo(0, 0)
       try {
         localStorage.setItem(progressKey, JSON.stringify({ page: current, zoom }))

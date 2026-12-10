@@ -706,6 +706,8 @@ app.addEventListener('submit', event => {
         title: form.get('title').trim(), subject: form.get('subject').trim(),
         status: event.target.querySelector('[data-import-status]'),
       })
+      catalogs.pdf.loaded = false
+      searchCatalogItems = []
       await loadData()
       return
     }
@@ -735,6 +737,8 @@ app.addEventListener('submit', event => {
       await requestApi({
         action, title: form.get('title'), driveId, catalogPath, mime: event.target.dataset.mime,
       })
+      catalogs[event.target.dataset.mime === 'video/mp4' ? 'video' : 'pdf'].loaded = false
+      searchCatalogItems = []
     }
     if (action === 'task-create') {
       await requestApi({ action, title: form.get('title') })
