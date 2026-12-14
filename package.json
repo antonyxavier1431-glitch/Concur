@@ -5,6 +5,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "check": "vite build && git diff --check",
     "preview": "vite preview",
     "import:materials": "node scripts/import-materials.mjs"
   },
